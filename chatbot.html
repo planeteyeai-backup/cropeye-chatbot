@@ -1354,65 +1354,6 @@
         init();
 
 
-    // ============================================================
-    // VOICE FEATURES (ADDED WITHOUT CHANGING EXISTING LOGIC)
-    // ============================================================
-
-    // Text to Speech
-    // function speak(text) {
-
-    //     if (!window.speechSynthesis) {
-    //         console.warn("Speech synthesis not supported");
-    //         return;
-    //     }
-
-    //     const selectedLang = headerReportLanguage.value;
-
-    //     let lang = "en-US";
-
-    //     if (selectedLang === "hi") lang = "hi-IN";
-    //     if (selectedLang === "mr") lang = "mr-IN";
-
-    //     const speech = new SpeechSynthesisUtterance(text);
-
-    //     speech.lang = lang;
-    //     speech.rate = 1;
-    //     speech.pitch = 1;
-
-    //     window.speechSynthesis.speak(speech);
-    // }
-
-    // function speak(text) {
-
-    //     if (!window.speechSynthesis) {
-    //         console.warn("Speech synthesis not supported");
-    //         return;
-    //     }
-
-    //     const utterance = new SpeechSynthesisUtterance(text);
-
-    //     const voices = speechSynthesis.getVoices();
-
-    //     // Prefer Indian female voice
-    //     // const indianFemale =
-    //     //     voices.find(v => v.lang === "hi-IN" && v.name.toLowerCase().includes("female")) ||
-    //     //     voices.find(v => v.lang === "en-IN") ||
-    //     //     voices.find(v => v.lang.includes("en"));
-    //     const indianFemale =
-    //         voices.find(v => v.lang === "mr-IN") ||
-    //         voices.find(v => v.lang === "hi-IN") ||
-    //         voices.find(v => v.lang === "en-IN");
-
-    //     if (indianFemale) {
-    //         utterance.voice = indianFemale;
-    //     }
-
-    //     utterance.rate = 0.95;
-    //     utterance.pitch = 1;
-
-    //     speechSynthesis.cancel(); // stop previous speech
-    //     speechSynthesis.speak(utterance);
-    // }
     function speak(text) {
 
         if (!window.speechSynthesis) {
@@ -1493,11 +1434,6 @@
         console.warn("Speech recognition not supported in this browser");
     }
 
-
-    // ============================
-    // Mic Button Click
-    // ============================
-
     const micButton = document.getElementById("micButton");
 
     if (micButton) {
@@ -1516,22 +1452,6 @@
     }
 
 
-    // ============================================================
-    // MODIFY BOT RESPONSE TO SPEAK (WRAPPER)
-    // ============================================================
-
-    // const originalAddMessage = addMessage;
-
-    // addMessage = function(text, isUser) {
-
-    //     originalAddMessage(text, isUser);
-
-    //     // If bot message → speak
-    //     if (!isUser) {
-    //         speak(text);
-    //     }
-
-    // };
     </script>
 </body>
 </html>

@@ -13,9 +13,9 @@ import time
 from app.memory.redis_manager import redis_manager
 from app.utils.timer import Timer
 from app.config import llm
-from datetime import datetime
 import asyncio
 import json
+from datetime import datetime, timedelta
 
 logging.basicConfig(
     level=logging.INFO,
@@ -59,7 +59,7 @@ async def preload_public_plots():
 
     try:
         data = await api.get_public_plots()
-
+        
         if "error" not in data:
             redis_manager.set("public_plots", data, ttl=86400)
             print("✅ Public plots cached successfully")
@@ -69,22 +69,32 @@ async def preload_public_plots():
     except Exception as e:
         print("❌ Startup preload failed:", str(e))
         
-
 async def call_with_retry(name, task, retries=3):
     for i in range(retries):
         try:
             result = await asyncio.wait_for(task(), timeout=15)
-            return name, result
+            logger.info(f"✅ {name} success")
+            return name, result, True
+
         except Exception as e:
+            logger.warning(f"⚠️ {name} failed attempt {i+1}: {str(e)}")
+
             if i == retries - 1:
-                return name, {"error": str(e)}
+                logger.error(f"❌ {name} failed after {retries} retries")
+                return name, None, False
+
             await asyncio.sleep(2)
 
 
 async def run_initialization(plot_id, token):
     api = get_api_service(token)
     try:
-        plots = await api.get_public_plots()
+        plots = redis_manager.get("public_plots")
+        if not plots:
+            logger.error("❌ public_plots not found in cache")
+            redis_manager.set_plot_status(plot_id, "failed")
+            return
+
         lat, lon = None, None
 
         for plot in plots.get("results", []):
@@ -136,8 +146,67 @@ async def run_initialization(plot_id, token):
             for name, task in tasks.items()
         ]
 
-        for coro in asyncio.as_completed(coroutines):
-            await coro
+        results = await asyncio.gather(*coroutines)
+
+        failed_apis = []
+
+        for name, result, success in results:
+
+            if success and result and "error" not in result:
+
+                if name == "soil_analysis":
+                    redis_manager.set(f"soil_analysis_{plot_id}_{today}", result, ttl=43200)
+
+                elif name == "npk_requirements":
+                    redis_manager.set(f"npk_requirements_{plot_id}_{today}", result, ttl=43200)
+
+                elif name == "pest_detection":
+                    redis_manager.set(f"pest_detection_{plot_id}_{today}_7", result, ttl=43200)
+
+                elif name == "et":
+                    start_7_days = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+                    redis_manager.set(f"et_{plot_id}_{start_7_days}_{today}", result, ttl=43200)
+
+                elif name == "soil_moisture_timeseries":
+                    redis_manager.set(f"field_soil_moisture_{plot_id}", result, ttl=43200)
+
+                elif name == "current_weather":
+                    redis_manager.set(f"current_weather_{plot_id}", result, ttl=7200)
+
+                elif name == "weather_forecast":
+                    redis_manager.set(f"weather_forecast_{plot_id}", result, ttl=7200)
+
+                elif name == "growth_map":
+                    redis_manager.set(f"growth_map_{plot_id}_{today}", result, ttl=43200)
+
+                elif name == "soil_moisture_map":
+                    redis_manager.set(f"soil_moisture_map_{plot_id}_{today}", result, ttl=43200)
+
+                elif name == "water_uptake_map":
+                    redis_manager.set(f"water_uptake_map_{plot_id}_{today}", result, ttl=43200)
+
+                elif name == "pest_map":
+                    redis_manager.set(f"pest_map_{plot_id}_{today}", result, ttl=43200)
+
+                elif name == "agro":
+                    redis_manager.set(f"agro_stats_{plot_id}_{today}", result, ttl=3600)
+
+                elif name == "harvest":
+                    redis_manager.set(f"harvest_status_{plot_id}", result, ttl=3600)
+
+                elif name == "stress":
+                    redis_manager.set(f"stress_{plot_id}", result, ttl=3600)
+
+                elif name == "indices":
+                    redis_manager.set(f"indices_{plot_id}_None_{today}", result, ttl=43200)
+
+            else:
+                failed_apis.append(name)
+                logger.warning(f"⚠️ Keeping old cache for {name}")
+
+        if failed_apis:
+            logger.error(f"❌ Failed APIs (old cache used): {failed_apis}")
+
 
         farm_context = await get_farm_context(
             plot_name=plot_id,
@@ -208,10 +277,7 @@ async def chat(request: ChatRequest):
     snapshot = graph.get_state(config)
     previous_values = snapshot.values if snapshot else {}
     
-   
-    
     if previous_values:
-       
         conv_state = previous_values.get('conversation_state')
         
         if previous_values.get("messages"):
@@ -298,10 +364,20 @@ async def chat(request: ChatRequest):
         "response": result.get("final_response")
     }
 
-
 @app.post("/refresh-plot")
 async def refresh_plot(request: InitializePlotRequest):
-    return await initialize_plot(request)
+    plot_id = request.plot_id
+
+    logger.info(f"🔄 Refreshing plot {plot_id} (safe refresh)")
+
+    redis_manager.set_plot_status(plot_id, "processing")
+
+    await run_initialization(plot_id, None)
+
+    return {
+        "status": "refreshing",
+        "message": "Refreshing with safe update (old cache preserved if API fails)"
+    }
 
 
 @app.get("/health")
@@ -312,6 +388,40 @@ def health_check():
     }
 
 
+@app.post("/refresh-public-plots")
+async def refresh_public_plots():
+    print("\n🔄 Refreshing public plots...\n")
+
+    api = get_api_service(None)
+
+    try:
+        redis_manager.client.delete("public_plots")
+        data = await api.get_public_plots()
+
+        if "error" not in data:
+            redis_manager.set("public_plots", data, ttl=86400)
+            logger.info("✅ Public plots refreshed successfully")
+
+            return {
+                "status": "success",
+                "message": "Public plots refreshed successfully"
+            }
+        else:
+            logger.error(f"❌ Failed to refresh public plots: {data}")
+
+            return {
+                "status": "fail",
+                "message": "API returned error"
+            }
+
+    except Exception as e:
+        logger.exception("❌ Refresh public plots failed")
+
+        return {
+            "status": "fail",
+            "message": str(e)
+        }
+
 # if __name__ == "__main__":
 #     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)
 
@@ -319,3 +429,5 @@ def health_check():
 async def clear_cache():
     redis_manager.client.flushdb()
     return {"status": "cache cleared"}
+
+
