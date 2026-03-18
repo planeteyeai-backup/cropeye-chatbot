@@ -1,15 +1,10 @@
 # app/services/api_service.py
 
-"""
-API Service Layer for CROPEYE Chatbot
-Handles all backend API calls with caching and error handling
-"""
 import httpx
 import os
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
-from app.memory.redis_manager import redis_manager
 
 load_dotenv()
 
@@ -21,7 +16,6 @@ FIELD_API_URL = os.getenv("FIELD_API_URL", "https://sef-cropeye.up.railway.app")
 WEATHER_API_URL = os.getenv("WEATHER_API_URL", "https://weather-cropeye.up.railway.app")
 
 class APIService:
-    """Centralized API service for chatbot"""
     
     def __init__(self, auth_token: Optional[str] = None):
         self.auth_token = auth_token
@@ -36,21 +30,12 @@ class APIService:
         }
   
     async def get_public_plots(self) -> Dict[str, Any]:
-        """
-        Get public plots (no auth required)
-        API: GET /plots/public/
-        """
-        cache_key = "public_plots"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
+       
         try:
             url = f"{BASE_URL}/plots/public/"
             response = await self.client.get(url) 
             response.raise_for_status()
             data = response.json()
-
-            redis_manager.set(cache_key, data, ttl=3600)
             return data
 
         except httpx.HTTPError as e:
@@ -62,9 +47,6 @@ class APIService:
 
     async def get_stress_events(self, plot_id: str) -> Dict[str, Any]:
         cache_key = f"stress_{plot_id}"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         try:
             url = f"{EVENTS_API_URL}/plots/{plot_id}/stress"
 
@@ -75,7 +57,6 @@ class APIService:
             )
             response.raise_for_status()
             data = response.json()
-            redis_manager.set(cache_key, data, ttl=3600)
             return data
 
         except httpx.HTTPError as e:
@@ -85,9 +66,6 @@ class APIService:
 
     async def get_harvest_status(self, plot_id: str) -> Dict[str, Any]:
         cache_key = f"harvest_status_{plot_id}"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         try:
             url = f"{EVENTS_API_URL}/sugarcane-harvest"
             response = await self.client.post(
@@ -97,7 +75,6 @@ class APIService:
             )
             response.raise_for_status()
             data = response.json()
-            redis_manager.set(cache_key, data, ttl=3600)
             return data
 
         except httpx.HTTPError as e:
@@ -109,9 +86,6 @@ class APIService:
         if not end_date:
             end_date = datetime.now().strftime("%Y-%m-%d")
         cache_key = f"agro_stats_{plot_id}_{end_date}"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         try:
             url = f"{EVENTS_API_URL}/plots/agroStats"
             response = await self.client.get(
@@ -129,7 +103,6 @@ class APIService:
             else:
                 return {"error": "Plot not found in agro stats"}
 
-            redis_manager.set(cache_key, data, ttl=3600)
             return data
 
         except httpx.HTTPError as e:
@@ -137,18 +110,11 @@ class APIService:
 
     # ----------------------------------------------------------------
     async def get_field_indices( self, plot_id: str, start_date: Optional[str] = None,end_date: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Fetch field indices time-series
-        API: GET /plots/{plot_id}/indices
-        """
 
         if not end_date:
             end_date = datetime.now().strftime("%Y-%m-%d")
 
         cache_key = f"indices_{plot_id}_{start_date}_{end_date}"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         try:
             url = f"{EVENTS_API_URL}/plots/{plot_id}/indices"
 
@@ -173,7 +139,6 @@ class APIService:
                 }
                 for item in data
             ]
-            redis_manager.set(cache_key, formatted, ttl=43200)
             return formatted
 
         except httpx.HTTPError as e:
@@ -182,24 +147,11 @@ class APIService:
     # ----------------------------------------------------------------
 
     async def get_soil_analysis(self, plot_name: str, date: Optional[str] = None, fe_days_back: int = 30 ) -> Dict[str, Any]:
-        """
-        Get complete soil analysis for a plot
-        API: POST /analyze?plot_name={id}&date={date}&fe_days_back=30
-        Returns: N, P, K, pH, CEC, OC, BD, Fe, SOC
-        Includes metadata: _from_cache, _api_called, _cache_key
-        """
+      
         if date is None:
             date = datetime.now().strftime("%Y-%m-%d")
         cache_key = f"soil_analysis_{plot_name}_{date}"
-        cached_data = redis_manager.get(cache_key)
-
-        if cached_data:
-            cached_data = cached_data.copy()
-            cached_data["_from_cache"] = True
-            cached_data["_api_called"] = False
-            cached_data["_cache_key"] = cache_key
-            print(f"[API SERVICE] Returning cached soil data for {plot_name} (cache_key: {cache_key})")
-            return cached_data
+   
         try:
             url = f"{SOIL_API_URL}/analyze"
             params = {
@@ -210,45 +162,14 @@ class APIService:
             print(f"[API SERVICE] Making API call to {url} with params: {params}")
             response = await self.client.post(url, params=params, headers=self._get_headers())
             response.raise_for_status()
-            data = response.json()
-       
-            data["_from_cache"] = False
-            data["_api_called"] = True
-            data["_cache_key"] = cache_key
-            
-            cache_data = {k: v for k, v in data.items() if not k.startswith("_")}
-            redis_manager.set(cache_key, cache_data, ttl=43200)
-            
-            print(f"[API SERVICE] API call successful for {plot_name}, data cached (cache_key: {cache_key})")
-            return data
-
+            return response.json()
+          
         except httpx.HTTPStatusError as e:
             print(f"[API SERVICE] HTTP error for {plot_name}: {e.response.status_code} - {e.response.text}")
             return {
                 "error": f"HTTP {e.response.status_code}: Failed to fetch soil analysis",
-                "_from_cache": False,
-                "_api_called": True,
-                "_cache_key": cache_key
             }
-        except httpx.RequestError as e:
-            print(f"[API SERVICE] Request error for {plot_name}: {str(e)}")
-            return {
-                "error": f"Request failed: {str(e)}",
-                "_from_cache": False,
-                "_api_called": True,
-                "_cache_key": cache_key
-            }
-        except Exception as e:
-            print(f"[API SERVICE] Unexpected error for {plot_name}: {str(e)}")
-            import traceback
-            traceback.print_exc()
-            return {
-                "error": f"Unexpected error: {str(e)}",
-                "_from_cache": False,
-                "_api_called": True,
-                "_cache_key": cache_key
-            }
-
+        
     # ----------------------------------------------------------------
 
     async def get_npk_requirements(
@@ -256,16 +177,10 @@ class APIService:
         plot_name: str,
         end_date: Optional[str] = None
     ) -> Dict[str, Any]:
-        """
-        Get NPK requirements and fertilizer recommendations
-        API: POST /required-n/{plot_name}?end_date={date}
-        """
+        
         if end_date is None:
             end_date = datetime.now().strftime("%Y-%m-%d")
         cache_key = f"npk_requirements_{plot_name}_{end_date}"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         try:
             url = f"{SOIL_API_URL}/required-n/{plot_name}"
             params = {"end_date": end_date}
@@ -274,7 +189,6 @@ class APIService:
             response.raise_for_status()
             data = response.json()
            
-            redis_manager.set(cache_key, data, ttl=43200)
             return data
 
         except httpx.HTTPError as e:
@@ -287,17 +201,11 @@ class APIService:
         end_date: Optional[str] = None,
         days_back: int = 7
     ) -> Dict[str, Any]:
-        """
-        Get NPK analysis with time series data
-        API: POST /analyze-npk/{plot_name}?end_date={date}&days_back=7
-        """
+       
         if end_date is None:
             end_date = datetime.now().strftime("%Y-%m-%d")
         cache_key = f"npk_analysis_{plot_name}_{end_date}_{days_back}"
         
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         try:
             url = f"{SOIL_API_URL}/analyze-npk/{plot_name}"
             params = {
@@ -307,7 +215,6 @@ class APIService:
             response = await self.client.post(url, params=params, headers=self._get_headers())
             response.raise_for_status()
             data = response.json()
-            redis_manager.set(cache_key, data, ttl=43200)
 
             return data
         except httpx.HTTPError as e:
@@ -318,10 +225,7 @@ class APIService:
     # ==================================================
 
     async def get_soil_moisture_map(self, plot_name: str, end_date: str = None) -> dict:
-        """
-        Get satellite soil moisture map (GeoJSON / raster)
-        API: POST /SoilMoisture
-        """
+        
         end_date = end_date or datetime.now().strftime("%Y-%m-%d")
         cache_key = f"soil_moisture_map_{plot_name}_{end_date}"
     
@@ -357,7 +261,6 @@ class APIService:
                     }
                 ]
             }
-            redis_manager.set(cache_key, filtered, ttl=43200)
             return filtered
         except httpx.HTTPError as e:
             return {"error": f"Failed to fetch soil moisture map: {str(e)}"}
@@ -365,10 +268,7 @@ class APIService:
     # ----------------------------------------------------------------
     
     async def get_water_uptake_map(self, plot_id: str, end_date: Optional[str] = None) -> dict:
-        """
-        Satellite water uptake map
-        API: POST /wateruptake
-        """
+        
         end_date = end_date or datetime.now().strftime("%Y-%m-%d")
         cache_key = f"water_uptake_map_{plot_id}_{end_date}"
 
@@ -401,7 +301,6 @@ class APIService:
                     }
                 ]
             }
-            redis_manager.set(cache_key, filtered, ttl=43200)
             return filtered
         except httpx.HTTPError as e:
             return {"error": f"Water uptake map fetch failed: {str(e)}"}
@@ -410,10 +309,7 @@ class APIService:
     # ----------------------------------------------------------------
     
     async def get_pest_map(self, plot_id: str, end_date: Optional[str] = None) -> dict:
-        """
-        Get pest satellite map layer
-        API: POST /pest-map
-        """
+        
         end_date = end_date or datetime.now().strftime("%Y-%m-%d")
         cache_key = f"pest_map_{plot_id}_{end_date}"
 
@@ -444,7 +340,6 @@ class APIService:
                     }
                 ]
             }
-            redis_manager.set(cache_key, filtered, ttl=43200)
             return filtered
 
         except httpx.HTTPError as e:
@@ -453,10 +348,7 @@ class APIService:
     # ----------------------------------------------------------------
     
     async def get_growth_map(self, plot_id: str, end_date: Optional[str] = None) -> dict:
-        """
-        Satellite crop growth map
-        API: POST /analyze_Growth
-        """
+        
         end_date = end_date or datetime.now().strftime("%Y-%m-%d")
         cache_key = f"growth_map_{plot_id}_{end_date}"
 
@@ -491,7 +383,6 @@ class APIService:
                     }
                 ]
             }
-            redis_manager.set(cache_key, filtered, ttl=43200)
             return filtered
 
         except httpx.HTTPError as e:
@@ -500,17 +391,11 @@ class APIService:
     # ----------------------------------------------------------------
     
     async def get_pest_detection(self, plot_id: str, end_date: Optional[str] = None, days_back: int = 7) -> dict:
-        """
-        Get pest detection data from API
-        API: POST /pest-detection?plot_name={plot_id}&end_date={end_date}&days_back={days_back}
-        """
+        
         if end_date is None:
             end_date = datetime.now().strftime("%Y-%m-%d")
             
         cache_key = f"pest_detection_{plot_id}_{end_date}_{days_back}"
-        cached = redis_manager.get(cache_key)
-        if cached:  
-            return cached
         try:
             url = f"{PLOT_API_URL}/pest-detection"
             params = {
@@ -526,7 +411,6 @@ class APIService:
             )
             response.raise_for_status()
             data = response.json()
-            redis_manager.set(cache_key, data, ttl=43200)
             return data
             
         except httpx.HTTPError as e:
@@ -535,16 +419,9 @@ class APIService:
     # ----------------------------------------------------------------
 
     async def get_soil_moisture_timeseries(self, plot_name: str) -> dict:
-        """
-        Get soil moisture timeseries from field service
-        API: GET /soil-moisture/{plot_name}
-        """
+       
         today = datetime.now().strftime("%Y-%m-%d")
         cache_key = f"field_soil_moisture_{plot_name}"
-
-        cached = redis_manager.get(cache_key)
-        if cached:  
-            return cached
 
         url = f"{FIELD_API_URL}/soil-moisture/{plot_name}"  
         headers = self._get_headers()
@@ -553,8 +430,6 @@ class APIService:
             response = await self.client.post(url, headers=self._get_headers())
             response.raise_for_status()
             data = response.json()
-            if isinstance(data, list):
-                redis_manager.set(cache_key, data, ttl=43200)
             return data
         except httpx.HTTPError as e:
             return {"error": f"Failed to fetch field soil moisture: {str(e)}"}
@@ -562,17 +437,11 @@ class APIService:
     # ----------------------------------------------------------------
 
     async def get_evapotranspiration(self, plot_id: str) -> Dict[str, Any]:
-        """
-        Evapotranspiration (ET) for irrigation logic
-        API: GET /plots/{plot_id}/compute-et/
-        """
+        
         today = datetime.now().strftime("%Y-%m-%d")
         start_date = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
         cache_key = f"et_{plot_id}_{start_date}_{today}"
 
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         url = f"{FIELD_API_URL}/plots/{plot_id}/compute-et/"
         try:
             url = f"{FIELD_API_URL}/plots/{plot_id}/compute-et/"
@@ -588,7 +457,6 @@ class APIService:
             )
             response.raise_for_status()
             data = response.json()
-            redis_manager.set(cache_key, data, ttl=43200)
             return data
 
         except httpx.HTTPError as e:
@@ -597,15 +465,8 @@ class APIService:
     # ----------------------------------------------------------------
 
     async def get_current_weather(self, plot_id: str, lat: float, lon: float) -> Dict[str, Any]:
-        """
-        Get current weather for marquee & irrigation cards
-        API: GET /current-weather?plot_id=
-        """
+      
         cache_key = f"current_weather_{plot_id}"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            print(f"[CURRENT WEATHER] Returning cached data for {plot_id}")
-            return cached
         try:
             url = f"{WEATHER_API_URL}/current-weather"
             params = {
@@ -620,7 +481,6 @@ class APIService:
             )
             response.raise_for_status()
             data = response.json()
-            redis_manager.set(cache_key, data, ttl=7200)
             return data
 
         except httpx.HTTPError as e:
@@ -628,14 +488,8 @@ class APIService:
 
     # ----------------------------------------------------------------
     async def get_weather_forecast(self, plot_id: str, lat: float, lon: float) -> Dict[str, Any]:
-        """
-        Get 7-day weather forecast (starts from tomorrow)
-        API: GET /forecast?plot_id=
-        """
+       
         cache_key = f"weather_forecast_{plot_id}"
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
         try:
             url = f"{WEATHER_API_URL}/forecast"
             params = {
@@ -650,26 +504,17 @@ class APIService:
             )
             response.raise_for_status()
             data = response.json()
-            redis_manager.set(cache_key, data, ttl=7200)
             return data
         except httpx.HTTPError as e:
             return {"error": f"Failed to fetch weather forecast: {str(e)}"}
 
     # ----------------------------------------------------------------
     async def get_field_analysis(self, plot_name: str, end_date: str=None, days_back: int=7) -> Dict[str, Any]:
-        """
-        Get field score/health analysis for a plot
-        API: GET /analyze?plot_name={plot_name}&end_date={end_date}&days_back={days_back}
-        Returns: overall_health, health_status, statistics.mean, plot_name
-        """
+       
         if end_date is None:
             end_date = datetime.now().strftime("%Y-%m-%d")
 
         cache_key = f"field_analysis_{plot_name}_{end_date}_{days_back}"
-
-        cached = redis_manager.get(cache_key)
-        if cached:
-            return cached
 
         try:
             base_url = os.getenv("FIELD_ANALYSIS_URL") or FIELD_API_URL or PLOT_API_URL
@@ -716,8 +561,6 @@ class APIService:
                 }
             }
 
-            redis_manager.set(cache_key, result, ttl=43200)
-
             return result
 
         except httpx.HTTPStatusError as e:
@@ -731,7 +574,6 @@ class APIService:
     async def close(self):
         """Close the HTTP client"""
         await self.client.aclose()
-
 
 api_service: Optional[APIService] = None
 

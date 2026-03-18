@@ -107,10 +107,8 @@ class RedisManager:
 
             # ---------- EVENTS ----------
             "stress": f"stress_{plot_id}",
-            "harvest_status": f"harvest_status_{plot_id}",
-            "agro_stats": f"agro_stats_{plot_id}_{today}",
-
-            # ---------- INDICES ----------
+            "harvest": f"harvest_status_{plot_id}",
+            "agro": f"agro_stats_{plot_id}_{today}",
             "indices": f"indices_{plot_id}_None_{today}",
 
             # ---------- IRRIGATION ----------
