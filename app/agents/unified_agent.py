@@ -1,7 +1,7 @@
 # unified_agent.py
 from app.utils.json_utils import safe_json
 from app.config import llm
-from app.utils.lang_detect import detect_lang
+# from app.utils.lang_detect import detect_lang
 import json
 from app.prompts.intent_prompt import INTENT_SYSTEM_PROMPT
 from app.prompts.response_prompt import RESPONSE_PROMPT
@@ -29,10 +29,14 @@ def unified_agent(state: dict) -> dict:
     analysis = state.get("analysis", {})
     context = state.get("context", {})
 
+    # if not language:
+    #     # language = detect_lang(user_message)
+    #     language = state.get("user_language") or detected_lang or "en"
+    #     state["user_language"] = language
     if not language:
-        language = detect_lang(user_message)
+        language = state.get("detected_lang") or "en"
         state["user_language"] = language
-    
+        
     # ---------- FAST GREETING SHORT-CIRCUIT (before any LLM calls) ----------
     if not existing_intent:
         message_lower = user_message.lower().strip()

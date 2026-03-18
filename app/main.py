@@ -16,6 +16,12 @@ from app.config import llm
 import asyncio
 import json
 from datetime import datetime, timedelta
+import base64
+from app.services.voice_service import (
+    transcribe_audio_base64,
+    text_to_speech,
+    get_tts_lang,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,11 +51,14 @@ class InitializePlotRequest(BaseModel):
     plot_id: str  
 
 
-class GenerateReportRequest(BaseModel):
-    plot_id: str
+class VoiceChatRequest(BaseModel):
+    """Voice input: send either typed message or voice audio. Response includes text + optional TTS audio."""
+    message: Optional[str] = None
+    audio_base64: Optional[str] = None
+    content_type: Optional[str] = None  # e.g. "audio/wav", "audio/mpeg"
     user_id: Optional[int] = None
-    language: Optional[str] = None 
-
+    plot_id: Optional[str] = None
+    include_audio: Optional[bool] = True  # if True, return TTS as base64
 
 @app.on_event("startup")
 async def preload_public_plots():
@@ -362,6 +371,145 @@ async def chat(request: ChatRequest):
         "context": result.get("context"),
         "analysis": result.get("analysis"),
         "response": result.get("final_response")
+    }
+
+
+VOICE_ERROR_COULDNT_HEAR = "Sorry, I couldn't hear that. Please try again."
+VOICE_ERROR_CHATBOT = "I'm having trouble right now. Please try again shortly."
+
+
+@app.post("/voice/chat")
+async def voice_chat(request: VoiceChatRequest):
+    auth_token = None
+
+    user_id = request.user_id
+    plot_id = str(request.plot_id)
+    include_audio = request.include_audio is not False
+
+    user_message = (request.message or "").strip()
+
+    if not user_message and request.audio_base64:
+        transcribed, _ = transcribe_audio_base64(
+            request.audio_base64, request.content_type
+        )
+        user_message = (transcribed or "").strip()
+
+    if not user_message:
+        tts_lang = "en"
+        speak_text = VOICE_ERROR_COULDNT_HEAR
+
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+        return {
+            "language": tts_lang,
+            "response": speak_text,
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": None,
+            "error": "voice_input_failed",
+        }
+
+    thread_id = f"{user_id}_{plot_id}"
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        }
+    }
+
+    snapshot = graph.get_state(config)
+    previous_values = snapshot.values if snapshot else {}
+
+    if previous_values.get("messages"):
+        messages = previous_values["messages"]
+    else:
+        messages = []
+
+    messages.append(HumanMessage(content=user_message))
+
+    previous_conversation_state = previous_values.get("conversation_state")
+    previous_language = previous_values.get("user_language")
+
+    state = {
+        "messages": messages,
+        "user_language": previous_language,
+        "intent": None,
+        "entities": {},
+        "conversation_state": previous_conversation_state,
+        "context": {
+            "plot_id": plot_id,
+            "user_id": user_id,
+            "auth_token": auth_token,
+        },
+        "analysis": None,
+        "final_response": None
+    }
+
+    farm_context = redis_manager.get_farm_context(plot_id)
+    if not farm_context:
+        return {"error": "Farm context not initialized. Please run /initialize-plot first."}
+
+    state["context"].update(farm_context)
+
+    if state["context"].get("lat") is None:
+        return {"error": "Plot location missing"}
+
+    status = redis_manager.get_plot_status(plot_id)
+    if status != "ready":
+        return {
+            "status": status,
+            "message": "Plot data still loading. Please wait..."
+        }
+
+    cached = redis_manager.get_plot_cached_data(plot_id)
+    state["context"]["cached_data"] = cached
+
+    try:
+        result = await graph.ainvoke(state, config)
+
+    except Exception:
+        speak_text = VOICE_ERROR_CHATBOT
+        tts_lang = "en"
+
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+        return {
+            "language": tts_lang,
+            "response": speak_text,
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message,
+            "error": "chatbot_error",
+        }
+
+    final_response = result.get("final_response") or ""
+    user_language = result.get("user_language")
+    tts_lang = get_tts_lang(user_language)
+
+    speak_text = final_response
+    audio_base64_out = None
+
+    if include_audio and speak_text:
+        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+    # ---------- FINAL RESPONSE ----------
+    return {
+        "language": result.get("user_language"),
+        "intent": result.get("intent"),
+        "entities": result.get("entities"),
+        "context": result.get("context"),
+        "analysis": result.get("analysis"),
+        "response": final_response,
+        "speak_text": speak_text,
+        "audio_base64": audio_base64_out,
+        "transcribed": user_message if request.audio_base64 else None,
+        "error": None,
     }
 
 @app.post("/refresh-plot")

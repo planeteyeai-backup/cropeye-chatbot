@@ -12,7 +12,6 @@ from gtts import gTTS
 from typing import Optional, Tuple
 from faster_whisper import WhisperModel
 
-# Language code mapping: chatbot user_language -> gTTS lang code ..
 USER_LANG_TO_GTTS = {
     "en": "en",
     "english": "en",
@@ -20,6 +19,8 @@ USER_LANG_TO_GTTS = {
     "hindi": "hi",
     "mr": "mr",
     "marathi": "mr",
+    "kn": "kn",
+    "kannada": "kn",
 }
 
 def debug(msg: str):
@@ -93,7 +94,6 @@ def transcribe_audio(audio_bytes: bytes, content_type: Optional[str] = None) -> 
 
     try:
         debug("Converting audio to Whisper-safe WAV")
-        # Convert to Whisper-safe WAV
         convert_to_wav(raw_path, wav_path)
 
         model = WhisperModel(
@@ -129,7 +129,7 @@ def transcribe_audio_base64(audio_base64: str, content_type: Optional[str] = Non
     debug("Received base64 audio for STT")
 
     try:
-        # Remove data URI prefix if present
+        
         if "," in audio_base64:
             audio_base64 = audio_base64.split(",")[1]
 
