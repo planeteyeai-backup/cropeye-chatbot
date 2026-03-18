@@ -168,3 +168,6 @@ def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
     except Exception:
         debug(f"❌ TTS failed: {e}")
         return None
+
+
+############################
