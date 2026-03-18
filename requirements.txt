@@ -6,7 +6,6 @@ redis==7.1.1
 cachetools==7.0.0
 orjson==3.11.7
 
-# LLM / Agent Framework
 langchain==1.2.9
 langchain-core==1.2.9
 langchain-google-genai==4.2.0
