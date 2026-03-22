@@ -1,4 +1,4 @@
-#state.py
+# app/graph/state.py  for farmer
 from typing import TypedDict, Optional, Dict, Any, List
 from langchain_core.messages import BaseMessage  
 

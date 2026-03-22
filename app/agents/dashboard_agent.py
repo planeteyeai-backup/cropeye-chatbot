@@ -1,3 +1,5 @@
+# app/agents/dashboard_agent.py         for farmer
+
 import asyncio
 from app.domain.dashboard.crop_status import CropStatus
 from app.domain.dashboard.biomass import Biomass

@@ -1,27 +1,27 @@
 
 # app/main.py
-from langchain_core.messages import HumanMessage
-from fastapi import FastAPI, Header, Depends
-from pydantic import BaseModel
-from typing import Optional
-from app.graph.graph import build_graph
-from fastapi.middleware.cors import CORSMiddleware
-import logging
-from app.services.farm_context_service import get_farm_context
-from app.services.api_service import get_api_service
-import time
-from app.memory.redis_manager import redis_manager
-from app.utils.timer import Timer
-from app.config import llm
-import asyncio
 import json
-from datetime import datetime, timedelta
 import base64
-from app.services.voice_service import (
-    transcribe_audio_base64,
-    text_to_speech,
-    get_tts_lang,
-)
+import asyncio
+from typing import Optional
+from pydantic import BaseModel
+from datetime import datetime, timedelta
+from langchain_core.messages import HumanMessage
+from fastapi import FastAPI, Header, Depends, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+import time
+# from app.config import llm
+
+from app.utils.timer import Timer
+from app.graph.graph import build_graph   
+from app.services.api_service import get_api_service
+from app.services.farm_context_service import get_farm_context
+from app.memory.redis_manager import redis_manager
+from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang, )
+import logging
+
+from app.field_officer.graph import field_officer_graph
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,26 +39,28 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-graph = build_graph()
+graph = build_graph()   
+fo_graph = field_officer_graph()
 
 class ChatRequest(BaseModel):
     message: str
     user_id: Optional[int] = None  
     plot_id: Optional[str] = None
 
+class ChatResponse(BaseModel):
+    response: str
+    intent: Optional[str] = None
 
 class InitializePlotRequest(BaseModel):
     plot_id: str  
 
-
 class VoiceChatRequest(BaseModel):
-    """Voice input: send either typed message or voice audio. Response includes text + optional TTS audio."""
     message: Optional[str] = None
     audio_base64: Optional[str] = None
-    content_type: Optional[str] = None  # e.g. "audio/wav", "audio/mpeg"
+    content_type: Optional[str] = None 
     user_id: Optional[int] = None
     plot_id: Optional[str] = None
-    include_audio: Optional[bool] = True  # if True, return TTS as base64
+    include_audio: Optional[bool] = True 
 
 @app.on_event("startup")
 async def preload_public_plots():
@@ -68,16 +70,15 @@ async def preload_public_plots():
 
     try:
         data = await api.get_public_plots()
-        
         if "error" not in data:
             redis_manager.set("public_plots", data, ttl=86400)
             print("✅ Public plots cached successfully")
         else:
             print("❌ Failed to preload plots:", data)
-
     except Exception as e:
         print("❌ Startup preload failed:", str(e))
         
+
 async def call_with_retry(name, task, retries=3):
     for i in range(retries):
         try:
@@ -91,7 +92,6 @@ async def call_with_retry(name, task, retries=3):
             if i == retries - 1:
                 logger.error(f"❌ {name} failed after {retries} retries")
                 return name, None, False
-
             await asyncio.sleep(2)
 
 
@@ -122,28 +122,17 @@ async def run_initialization(plot_id, token):
         today = datetime.now().strftime("%Y-%m-%d")
 
         tasks = {
-        # ---------- SOIL ANALYSIS AGENT ----------
         "soil_analysis": lambda: api.get_soil_analysis(plot_id, today),
         "npk_requirements": lambda: api.get_npk_requirements(plot_id, today),
-
-        # ---------- PEST ----------
         "pest_detection": lambda: api.get_pest_detection(plot_id, today),
-
-        # ---------- IRRIGATION ----------
         "et": lambda: api.get_evapotranspiration(plot_id),
         "soil_moisture_timeseries": lambda: api.get_soil_moisture_timeseries(plot_id),
-
-        # ---------- WEATHER ----------
         "current_weather": lambda: api.get_current_weather(plot_id, lat, lon),
         "weather_forecast": lambda: api.get_weather_forecast(plot_id, lat, lon),
-
-        # ---------- MAPS ----------
         "growth_map": lambda: api.get_growth_map(plot_id, today),
         "soil_moisture_map": lambda: api.get_soil_moisture_map(plot_id, today),
         "water_uptake_map": lambda: api.get_water_uptake_map(plot_id, today),
         "pest_map": lambda: api.get_pest_map(plot_id, today),
-
-        # ---------- DASHBOARD ----------
         "agro": lambda: api.get_agro_stats(plot_id, today),
         "harvest": lambda: api.get_harvest_status(plot_id),
         "stress":  lambda: api.get_stress_events(plot_id),
@@ -156,13 +145,10 @@ async def run_initialization(plot_id, token):
         ]
 
         results = await asyncio.gather(*coroutines)
-
         failed_apis = []
 
         for name, result, success in results:
-
             if success and result and "error" not in result:
-
                 if name == "soil_analysis":
                     redis_manager.set(f"soil_analysis_{plot_id}_{today}", result, ttl=43200)
 
@@ -205,17 +191,14 @@ async def run_initialization(plot_id, token):
 
                 elif name == "stress":
                     redis_manager.set(f"stress_{plot_id}", result, ttl=3600)
-
                 elif name == "indices":
                     redis_manager.set(f"indices_{plot_id}_None_{today}", result, ttl=43200)
-
             else:
                 failed_apis.append(name)
                 logger.warning(f"⚠️ Keeping old cache for {name}")
 
         if failed_apis:
             logger.error(f"❌ Failed APIs (old cache used): {failed_apis}")
-
 
         farm_context = await get_farm_context(
             plot_name=plot_id,
@@ -259,7 +242,7 @@ async def initialize_plot(request: InitializePlotRequest):
         "message": "All APIs are being fetched in background"
     }
 
-@app.post("/chat")
+@app.post("/chat/farmer")
 async def chat(request: ChatRequest):
     auth_token = None
     timer = Timer()
@@ -276,7 +259,6 @@ async def chat(request: ChatRequest):
     is_simple_greeting = message_lower in simple_greetings or (
         len(message_lower.split()) <= 2 and any(word in message_lower for word in ["hi", "hello", "hey", "thanks", "bye", "how are you", "how are you doing"])
     )
-
     thread_id = f"{user_id}_{plot_id}"
     config = {
         "configurable": {
@@ -378,7 +360,7 @@ VOICE_ERROR_COULDNT_HEAR = "Sorry, I couldn't hear that. Please try again."
 VOICE_ERROR_CHATBOT = "I'm having trouble right now. Please try again shortly."
 
 
-@app.post("/voice/chat")
+@app.post("/voicebot/farmer")
 async def voice_chat(request: VoiceChatRequest):
     auth_token = None
 
@@ -428,7 +410,6 @@ async def voice_chat(request: VoiceChatRequest):
         messages = []
 
     messages.append(HumanMessage(content=user_message))
-
     previous_conversation_state = previous_values.get("conversation_state")
     previous_language = previous_values.get("user_language")
 
@@ -498,7 +479,6 @@ async def voice_chat(request: VoiceChatRequest):
         audio_bytes = text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
-    # ---------- FINAL RESPONSE ----------
     return {
         "language": result.get("user_language"),
         "intent": result.get("intent"),
@@ -527,15 +507,6 @@ async def refresh_plot(request: InitializePlotRequest):
         "message": "Refreshing with safe update (old cache preserved if API fails)"
     }
 
-
-@app.get("/health")
-def health_check():
-    return {
-        "status": "ok",
-        "message": "Service is running"
-    }
-
-
 @app.post("/refresh-public-plots")
 async def refresh_public_plots():
     print("\n🔄 Refreshing public plots...\n")
@@ -561,7 +532,6 @@ async def refresh_public_plots():
                 "status": "fail",
                 "message": "API returned error"
             }
-
     except Exception as e:
         logger.exception("❌ Refresh public plots failed")
 
@@ -570,12 +540,54 @@ async def refresh_public_plots():
             "message": str(e)
         }
 
-# if __name__ == "__main__":
-#     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)
-
 @app.get("/debug/clear-cache")
 async def clear_cache():
     redis_manager.client.flushdb()
     return {"status": "cache cleared"}
+
+# -------*-------*---------*---------*----------*--------*-------*--------*--------*---------*-------*-------*
+
+@app.post("/chat/field_officer", response_model=ChatResponse)
+async def chat(req: ChatRequest):
+
+    try:
+        state = {
+            "input": req.message,
+            "context": {
+                "user_id": req.user_id,
+                "plot_id": req.plot_id
+            },
+            "entities": {
+                "plot_id": req.plot_id 
+            }
+        }
+
+        result = await fo_graph.ainvoke(state)
+
+        return { 
+            "response": result.get("final_output", "No response generated"),
+            "intent":result.get("intent"),
+            "analysis": result.get("analysis") 
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+
+
+
+# -------*-------*---------*---------*----------*--------*-------*--------*--------*---------*-------*-------*
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "ok",
+        "message": "Service is running"
+    }
+
+
+# if __name__ == "__main__":
+#     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)
 
 

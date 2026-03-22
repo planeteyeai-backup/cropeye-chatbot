@@ -1,0 +1,114 @@
+FIELD OFFICER SYSTEM GUIDE (CROPEYE)
+
+1. SYSTEM OVERVIEW
+
+The CropEye Field Officer System is designed to manage agricultural operations including farmer registration, plot management, vendor coordination, order processing, stock tracking, task management, and resource booking. This guide provides comprehensive instructions for all system functionalities available to field officers.
+
+2. VIEWING FARMER PLOTS
+
+To access farmer plot information, navigate through the sidebar menu and select "View Farmer Plot." This feature allows field officers to view comprehensive information about all farmers and their associated plots. When a specific farmer is selected from the list, the system displays their unique plot identification number (plot_id). Field officers must select a specific farmer first before accessing any plot-specific operations or data.
+
+3. ADDING A NEW FARMER
+
+To register a new farmer in the system, navigate through the sidebar to "User Desk" and select "Add Farm." The registration process involves several sequential steps:
+
+First, enter the farmer's personal information including first name and last name. Next, create a username for system access, preferably using the farmer's mobile number for simplicity. Set a secure password for the account. Provide an email address, which is optional but recommended for communication purposes. Enter the farmer's phone number and complete physical address information.
+
+For location details, specify the state, district, and taluka where the farm is situated. The farm location can be added using any of three methods: providing a Google Maps link, entering precise latitude and longitude coordinates, or clicking "Use My Location" to automatically capture the current position.
+
+To register agricultural plots, click the "Add Plot" button. The system supports adding multiple plots for a single farmer if required. After entering all necessary information, complete the registration by clicking "Submit Farm."
+
+4. ACCESSING FARMER LIST
+
+The farmer list can be accessed through the sidebar menu by navigating to "User Desk" and selecting "Farm List." This feature provides a comprehensive view of all registered farmers in the system and enables field officers to select specific farmers for various operational tasks.
+
+5. CONTACTING USERS
+
+The contact user feature is available through the sidebar under "User Desk" followed by "Contact User." This functionality allows field officers to view all system users including managers, owners, and farmers. The interface provides messaging capabilities for communicating with any user type within the system.
+
+6. VENDOR MANAGEMENT
+
+Adding a New Vendor
+
+To register a new vendor in the system, navigate through the sidebar to "Resources Planning" and select "Add Vendor." The registration form requires several mandatory fields including the vendor's full name, valid email address, current mobile number, and GSTIN number. Additional location information must be provided including the state, city, and complete address.
+
+The GSTIN (Goods and Services Tax Identification Number) is a 15-digit unique tax identification number provided by the vendor's business. An example format is 27ABCDE1234F1Z5. If the vendor does not possess a GSTIN, the field may be left blank or filled with a dummy value depending on system validation requirements. It is recommended to verify system requirements before proceeding.
+
+Viewing Vendor List
+
+The vendor list can be accessed through the sidebar by navigating to "Resources Planning" and selecting "Vendor List." This feature enables users to view and search through all registered vendors for purposes such as order creation and vendor selection.
+
+7. ORDER MANAGEMENT
+
+Creating a New Order
+
+To create a new purchase order, navigate through the sidebar to "Resources Planning" and select "Add Order." The order creation process begins by selecting the appropriate vendor from the registered vendor list. Enter the invoice date and invoice number as provided by the vendor. Select the state where the order is being placed.
+
+The system requires adding items to the order through the "Add Items" section. For each item, provide the item name, year of manufacture, estimated cost, and any relevant remarks. After completing all item entries, finalize the order by clicking "Add Order."
+
+Viewing Order List
+
+The order list can be accessed through the sidebar by navigating to "Resources Planning" and selecting "Order List." This feature provides comprehensive visibility into all orders placed through the system, enabling purchase tracking and order management.
+
+8. STOCK MANAGEMENT
+
+Adding Stock Items
+
+To register new stock items, navigate through the sidebar to "Resources Planning" and select "Add Stock." The stock addition form requires several fields including the item name, item type (such as Logistic), manufacturer or make information, year of manufacture, estimated cost, current operational status (Working or Not Working), and any relevant remarks. Complete the process by clicking "Add Stock."
+
+Viewing Stock List
+
+The stock list can be accessed through the sidebar by navigating to "Resources Planning" and selecting "Stock List." This feature enables users to view all stock items and track their current availability and status.
+
+9. TASK MANAGEMENT
+
+My Tasks
+
+Access personal task assignments by navigating through the sidebar to "My Task." This section displays all tasks specifically assigned to the current field officer.
+
+Task List
+
+The comprehensive task list is available through the sidebar by navigating to "My Task" followed by "Task List." This view shows all tasks assigned to the field officer as well as tasks assigned to farmers, providing complete task visibility.
+
+10. CALENDAR VIEW
+
+The task calendar can be accessed through the sidebar by selecting "Task Calendar." This visual scheduling tool displays all planned activities and schedules in a calendar format for easy reference and planning.
+
+11. BOOKING SYSTEM
+
+Creating a New Booking
+
+To create a new booking in the system, navigate through the sidebar to "Plan & Book" and select "Add Booking." The booking form requires selection of the item name, specification of the user role, setting start date and end date for the booking period, and defining the booking status. Complete the process by clicking "Add Booking."
+
+Viewing Booking List
+
+The booking list can be accessed through the sidebar by navigating to "Plan & Book" and selecting "Booking List." This feature enables users to view all existing bookings and track resource usage over time.
+
+FREQUENTLY ASKED QUESTIONS
+
+How to Add a Farmer?
+Navigate to User Desk, select Add Farm, complete all required details including personal information and location, add one or multiple plots using the Add Plot function, and finally click Submit Farm to complete registration.
+
+What to Enter in GSTIN Field?
+Enter the vendor's valid 15-digit GST identification number provided by their business registration. If the vendor does not have GST registration, check system requirements regarding blank fields or dummy values.
+
+How to Obtain Plot ID?
+Access the View Farmer Plot section through the sidebar and select the desired farmer from the list. The system will display their plot identification number.
+
+How to Add an Order?
+Navigate to Resources Planning, select Add Order, choose the appropriate vendor from the list, add items with complete details including name, year, and cost, and finalize by clicking Add Order.
+
+How to Add Stock?
+Navigate to Resources Planning, select Add Stock, complete all item details including name, type, make, year, cost, status, and remarks, then click Add Stock to complete.
+
+IMPORTANT OPERATIONAL RULES
+
+1. Always select a specific farmer first before accessing any plot-specific operations or data.
+
+2. Never guess or estimate data when entering information into the system. All entries must be accurate and verified.
+
+3. Follow step-by-step navigation paths exactly as specified to ensure proper system functionality and data integrity.
+
+4. Use the correct modules for each specific task to maintain organized and accurate records within the system.
+
+5. Plot identification numbers (plot_id) are required for all plot-specific operations and must be obtained by selecting the farmer through the View Farmer Plot section.

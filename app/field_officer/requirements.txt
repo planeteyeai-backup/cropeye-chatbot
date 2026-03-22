@@ -1,0 +1,25 @@
+fastapi==0.115.0
+uvicorn==0.30.6
+pydantic==2.9.2
+python-dotenv==1.0.1
+
+# LangChain (latest stable ecosystem)
+langchain-core==1.0.3
+langchain-community==0.4.1
+langchain-text-splitters==1.0.0
+
+# LangGraph
+langgraph==1.0.3
+
+# Embeddings
+sentence-transformers==3.0.1
+faiss-cpu==1.8.0
+
+# Gemini (NEW SDK)
+google-genai==1.16.1
+
+# Utilities
+httpx==0.28.1
+tqdm==4.66.4
+
+asyncio

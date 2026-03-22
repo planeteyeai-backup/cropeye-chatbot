@@ -60,7 +60,6 @@ class FieldIndices:
         return sorted(result, key=lambda x: x["date"])
 
     async def fetch(self, cached: dict, period="weekly"):
-
         raw = cached.get("indices")
 
         if not raw:
