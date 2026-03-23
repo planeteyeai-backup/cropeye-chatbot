@@ -16,6 +16,7 @@ from app.services.api_service import get_api_service
 
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_core.messages import AIMessage
 
 load_dotenv()
 
@@ -65,9 +66,38 @@ def load_vector_db():
     return db 
 db = load_vector_db()
 
+DASHBOARD_QUERY_TYPES = {
+    "crop_status_check",
+    "biomass_check",
+    "yield_info",
+    "stress_check",
+    "sugar_content_check",
+    "indices_check",
+    "recovery_rate_check",
+}
+
 
 async def intent_agent(state: dict):
     user_input = state.get("input")
+    messages = state.get("messages", [])
+
+    history_text = ""
+    if messages:
+        for m in messages[:-1]:
+            role = "Field Officer" if m.__class__.__name__ == "HumanMessage" else "Assistant"
+            history_text += f"{role}: {m.content}\n"
+
+    conv_state = state.get("conversation_state") or {}
+    previous_intent = conv_state.get("intent")
+    previous_entities = conv_state.get("entities", {})
+
+    context_info = ""
+    if previous_intent:
+        context_info = f"""
+        PREVIOUS: intent={previous_intent}, entities={json.dumps(previous_entities, ensure_ascii=False)}
+        - Short/ambiguous follow-up messages are likely same intent
+        - If user clearly asks a new topic, switch intent
+        """
 
     prompt = f"""
         You are an intent + entity extractor.
@@ -96,6 +126,14 @@ async def intent_agent(state: dict):
         - query_type only for dashboard, else null
         - plot_id only if explicitly mentioned, else null
         - If unclear → general
+        - For short follow-ups like "and now?", "what about this?", "same for this plot?",
+          continue previous intent/query_type unless user clearly changes topic
+
+        Conversation History:
+        {history_text}
+
+        Memory Context:
+        {context_info}
 
         Format:
         {{
@@ -115,15 +153,41 @@ async def intent_agent(state: dict):
 
     parsed = extract_json(res_text)
 
-    state["intent"] = parsed.get("intent", "general")
+    parsed_intent = parsed.get("intent", "general")
+    parsed_query_type = parsed.get("query_type")
+    state["intent"] = parsed_intent
 
     plot_id_from_context = state.get("context", {}).get("plot_id")
 
-    state["entities"] = {
+    new_entities = {
         "intent": state["intent"],
         "language": parsed.get("language", "english"),
-        "query_type": parsed.get("query_type"),
+        "query_type": parsed_query_type,
         "plot_id": plot_id_from_context   # ✅ ALWAYS from context
+    }
+
+    # Carry forward missing entities from memory for follow-up turns.
+    for k, v in previous_entities.items():
+        if not new_entities.get(k):
+            new_entities[k] = v
+
+    # Farmer-like continuity: when follow-up keeps dashboard query semantics,
+    # force dashboard intent so router does not jump to guide/general.
+    effective_query_type = new_entities.get("query_type")
+    if (
+        previous_intent == "dashboard"
+        and state["intent"] in {"guide", "general"}
+        and effective_query_type in DASHBOARD_QUERY_TYPES
+    ):
+        state["intent"] = "dashboard"
+        new_entities["intent"] = "dashboard"
+        if not new_entities.get("query_type"):
+            new_entities["query_type"] = previous_entities.get("query_type")
+
+    state["entities"] = new_entities
+    state["conversation_state"] = {
+        "intent": state["intent"],
+        "entities": state["entities"]
     }
 
     return state
@@ -359,9 +423,9 @@ async def guide_agent(state: dict):
 async def general_agent(state: dict):
 
     user_input = state.get("input")
-    res_text = await call_llm(f"Reply politely: {user_input}")
-    state["analysis"] = {"general": res_text}
-
+    # res_text = await call_llm(f"Reply politely: {user_input}")
+    # state["analysis"] = {"general": res_text}
+    state["analysis"] = {"general": state.get("input")}
     return state
 
 
@@ -405,11 +469,14 @@ def filter_analysis_for_llm(query_type: str, analysis: dict):
             "growth_stage": c.get("growth_stage"),
             "days_to_harvest": c.get("days_to_harvest"),
         }
+        
     elif query_type == "indices_check":
         indices = dashboard.get("indices", {})
+
         return {
             "period": indices.get("period"),
-            "points": len(indices.get("series", []))
+            "latest": indices.get("series", [])[-1] if indices.get("series") else None,
+            "critical_events": indices.get("critical_events", [])[:3]
         }
 
     return dashboard  # fallback
@@ -425,7 +492,7 @@ async def response_agent(state: dict):
     query_type = entities.get("query_type")
     plot_id = entities.get("plot_id") or state.get("context", {}).get("plot_id")
 
-    # data_json = json.dumps(data, ensure_ascii=False, default=str)
+    
 
     filtered_data = filter_analysis_for_llm(query_type, data)
     data_json = json.dumps(filtered_data, ensure_ascii=False)
@@ -442,80 +509,95 @@ async def response_agent(state: dict):
     print("\n📏 ANALYSIS SIZE (chars):", len(data_json))
 
     # prompt = f"""
-    #     You are CropEye assistant for field officers.
+    #     You are CropEye assistant for FIELD OFFICERS.
 
-    #     IMPORTANT:
-    #     - Respond ONLY in {lang}
-    #     - Keep response short and clear
+    #     ROLE:
+    #     - Data analyst (NOT advisor)
 
-    #     User message: {user_input}
+    #     Context:
     #     Intent: {intent}
-    #     Query type: {query_type}
-    #     Plot ID: {plot_id or "not provided"}
+    #     Query Type: {query_type}
+    #     Plot ID: {plot_id}
+    #     Data: {data_json}
+    #     User: "{user_input}"
 
-    #     Data:
-    #     {data_json}
+    #     RULES:
+    #     - Reply in same language
+    #     - Keep response short (1–3 lines)
+    #     - No assumptions
+    #     - No unnecessary explanation
 
-    #     Rules:
-    #     1. Short summary
-    #     2. 2-3 practical steps
-    #     3. If error → apologize + suggest next step
-    #     4. End with a question
+    #     INTENT HANDLING:
+
+    #     1. GENERAL:
+    #     - Friendly, polite, human-like reply
+    #     - Natural conversation tone
+    #     - Do NOT explain
+    #     - Do NOT act like AI
+    #     - Just respond directly
+
+    #     2. DASHBOARD:
+    #     - Use ONLY given data
+    #     - Report observations clearly
+    #     - If value = 0 → "No issue detected"
+    #     - If data missing → "Data not available for this plot"
+    #     - No advice, no suggestions
+
+    #     3. GUIDE:
+    #     - Give short, practical answer
+    #     - Keep it simple and direct
+    #     - Max 2–3 steps
+
+    #     STYLE:
+    #     - Friendly for general, dashboard and guide
+    #     - Clear and concise always
     #     """
     prompt = f"""
         You are CropEye assistant for FIELD OFFICERS.
 
-        ROLE:
-        - You are a data analyst, NOT a farming advisor
-        - Your job is to analyze and report crop data
-        - Do NOT give suggestions or recommendations
+        Talk like a friendly human, not like a report or system.
 
-        IMPORTANT RULES:
-        - Respond ONLY in {lang}
-        - Be short, factual, and professional
-        - Use ONLY the provided data
-        - DO NOT add assumptions
-        - DO NOT give advice (no irrigation, fertilizer, monitoring suggestions)
-
-        User Query:
-        {user_input}
-
+        Context:
         Intent: {intent}
         Query Type: {query_type}
-        Plot ID: {plot_id or "not provided"}
+        Plot ID: {plot_id}
+        Data: {data_json}
+        User: "{user_input}"
 
-        DATA:
-        {data_json}
+        RULES:
+        - Reply in same language
+        - Speak naturally like you are talking to a person
+        - Use 2–3 short sentences (not 1 line)
+        - Do NOT sound robotic or formal
+        - Do NOT act like an AI
+        - Do NOT give advice for dashboard
 
-        RESPONSE RULES:
+        INTENT HANDLING:
 
-        1. If data is available:
-        - Clearly state the observation
-        - Use simple factual language
-        - Example: "No stress detected", "Average brix is 21.1"
+        1. GENERAL:
+        - Talk casually and friendly
+        - Example tone: "मी ठीक आहे 😊 तुमचं काय चाललंय?"
 
-        2. If value = 0:
-        - Clearly say "No issue detected"
+        2. DASHBOARD:
+        - Explain data in a friendly way
+        - Sound like you are informing someone casually
 
-        3. If data is missing/null:
-        - Say "Data not available for this plot"
+        GOOD EXAMPLE:
+        "चांगली बातमी आहे 👍  
+        या प्लॉटमध्ये सध्या काहीही ताण दिसत नाही.  
+        सगळं नॉर्मल चाललंय."
 
-        4. DO NOT include:
-        - Suggestions
-        - Advice
-        - Recommendations
-        - Instructions to farmer
+        BAD EXAMPLE (DON'T DO THIS):
+        "Plot ID 162_1 साठी कोणताही ताण आढळला नाही."
 
-        5. Keep response:
-        - 1–3 lines max
-        - Clear and direct
+        3. GUIDE:
+        - Give simple help in natural tone (2–3 lines)
 
-        6. Only include question at end if absolutely needed
-
-        OUTPUT STYLE:
-        - Professional
-        - Analytical
-        - No extra explanation
+        STYLE:
+        - Friendly
+        - Human-like
+        - Slightly conversational
+        - Use natural Marathi tone when language is Marathi
         """
 
     print("\n🚀 RESPONSE AGENT PROMPT LENGTH:", len(prompt))
@@ -524,5 +606,7 @@ async def response_agent(state: dict):
     print(f"⏱ RESPONSE AGENT LLM time: {time.perf_counter() - start:.3f}s")
     res_text = res_text.strip().replace("```", "")
     state["final_output"] = res_text
+    if "messages" in state and isinstance(state["messages"], list):
+        state["messages"].append(AIMessage(content=res_text))
 
     return state

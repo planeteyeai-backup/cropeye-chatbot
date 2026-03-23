@@ -1,6 +1,7 @@
 # app/field_officer/graph.py
 
 from langgraph.graph import StateGraph, END
+from langgraph.checkpoint.memory import MemorySaver
 
 from app.field_officer.agents import intent_agent, general_agent, response_agent, dashboard_agent, guide_agent
 
@@ -46,4 +47,6 @@ def field_officer_graph():
 
     builder.add_edge("response", END)
 
-    return builder.compile()
+    memory = MemorySaver()
+
+    return builder.compile(checkpointer=memory)

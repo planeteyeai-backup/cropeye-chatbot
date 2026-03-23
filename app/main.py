@@ -551,18 +551,47 @@ async def clear_cache():
 async def chat(req: ChatRequest):
 
     try:
-        state = {
-            "input": req.message,
-            "context": {
-                "user_id": req.user_id,
-                "plot_id": req.plot_id
-            },
-            "entities": {
-                "plot_id": req.plot_id 
+        # Use LangGraph memory with a stable thread_id for field officer
+        user_id = req.user_id
+        plot_id = req.plot_id
+        thread_id = f"fo_{user_id}_{plot_id}" if plot_id is not None else f"fo_{user_id}"
+        config = {
+            "configurable": {
+                "thread_id": thread_id
             }
         }
 
-        result = await fo_graph.ainvoke(state)
+        # Restore previous conversation state (if any)
+        snapshot = fo_graph.get_state(config)
+        previous_values = snapshot.values if snapshot else {}
+
+        # Build rolling message history similar to farmer chat
+        if previous_values.get("messages"):
+            messages = previous_values["messages"]
+        else:
+            messages = []
+
+        messages.append(HumanMessage(content=req.message))
+
+        previous_language = previous_values.get("user_language")
+        previous_entities = previous_values.get("entities", {})
+        previous_conversation_state = previous_values.get("conversation_state")
+
+        state = {
+            # Keep existing FO contract (input/final_output) while also storing messages
+            "input": req.message,
+            "messages": messages,
+            "user_language": previous_language,
+            "intent": None,
+            "entities": previous_entities,
+            "conversation_state": previous_conversation_state,
+            "context": {
+                "user_id": req.user_id,
+                "plot_id": req.plot_id
+            }
+        }
+
+        result = await fo_graph.ainvoke(state, config)
 
         return { 
             "response": result.get("final_output", "No response generated"),
