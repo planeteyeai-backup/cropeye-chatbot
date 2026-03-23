@@ -22,6 +22,8 @@ from app.services.voice_service import ( transcribe_audio_base64, text_to_speech
 import logging
 
 from app.field_officer.graph import field_officer_graph
+from app.manager.graph import manager_graph
+from app.owner.graph import owner_graph
 
 logging.basicConfig(
     level=logging.INFO,
@@ -41,6 +43,8 @@ app.add_middleware(
 
 graph = build_graph()   
 fo_graph = field_officer_graph()
+mgr_graph = manager_graph()
+own_graph = owner_graph()
 
 class ChatRequest(BaseModel):
     message: str
@@ -709,6 +713,294 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
         "transcribed": user_message if request.audio_base64 else None,
         "error": None,
     }
+
+
+# ------- MANAGER ASSISTANT ------- #
+
+@app.post("/chat/manager")
+async def chat_manager(req: ChatRequest):
+    try:
+        user_id = req.user_id
+        thread_id = f"mgr_{user_id}"
+        config = {"configurable": {"thread_id": thread_id}}
+
+        snapshot = mgr_graph.get_state(config)
+        previous_values = snapshot.values if snapshot else {}
+        messages = previous_values.get("messages", [])
+        messages.append(HumanMessage(content=req.message))
+
+        previous_language = previous_values.get("user_language")
+        previous_entities = previous_values.get("entities", {})
+        previous_conversation_state = previous_values.get("conversation_state")
+
+        state = {
+            "input": req.message,
+            "messages": messages,
+            "user_language": previous_language,
+            "intent": None,
+            "entities": previous_entities,
+            "conversation_state": previous_conversation_state,
+            "context": {
+                "user_id": req.user_id,
+                "plot_id": req.plot_id,
+            },
+            "analysis": None,
+            "final_output": None,
+            "final_json": None,
+        }
+
+        result = await mgr_graph.ainvoke(state, config)
+        payload = result.get("final_json") or {
+            "intent": result.get("intent") or "general",
+            "language": result.get("user_language") or "english",
+            "response": result.get("final_output") or "No response generated.",
+        }
+        if "data" not in payload and result.get("analysis"):
+            payload["data"] = result.get("analysis")
+        return payload
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/voicebot/manager")
+async def voice_chat_manager(request: VoiceChatRequest):
+    user_id = request.user_id
+    include_audio = request.include_audio is not False
+    user_message = (request.message or "").strip()
+
+    if not user_message and request.audio_base64:
+        transcribed, _ = transcribe_audio_base64(
+            request.audio_base64, request.content_type
+        )
+        user_message = (transcribed or "").strip()
+
+    if not user_message:
+        tts_lang = "en"
+        speak_text = VOICE_ERROR_COULDNT_HEAR
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+        return {
+            "intent": "general",
+            "language": tts_lang,
+            "response": speak_text,
+            "data": {},
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": None,
+            "error": "voice_input_failed",
+        }
+
+    thread_id = f"mgr_{user_id}"
+    config = {"configurable": {"thread_id": thread_id}}
+
+    snapshot = mgr_graph.get_state(config)
+    previous_values = snapshot.values if snapshot else {}
+    messages = previous_values.get("messages", [])
+    messages.append(HumanMessage(content=user_message))
+
+    state = {
+        "input": user_message,
+        "messages": messages,
+        "user_language": previous_values.get("user_language"),
+        "intent": None,
+        "entities": previous_values.get("entities", {}),
+        "conversation_state": previous_values.get("conversation_state"),
+        "context": {"user_id": user_id, "plot_id": request.plot_id},
+        "analysis": None,
+        "final_output": None,
+        "final_json": None,
+    }
+
+    try:
+        result = await mgr_graph.ainvoke(state, config)
+    except Exception:
+        speak_text = VOICE_ERROR_CHATBOT
+        tts_lang = "en"
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+        return {
+            "intent": "general",
+            "language": tts_lang,
+            "response": speak_text,
+            "data": {},
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message,
+            "error": "chatbot_error",
+        }
+
+    payload = result.get("final_json") or {
+        "intent": result.get("intent") or "general",
+        "language": result.get("user_language") or "english",
+        "response": result.get("final_output") or "",
+    }
+    if "data" not in payload and result.get("analysis"):
+        payload["data"] = result.get("analysis")
+
+    tts_lang = get_tts_lang(payload.get("language"))
+    speak_text = payload.get("response", "")
+    audio_base64_out = None
+    if include_audio and speak_text:
+        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+    payload.update(
+        {
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message if request.audio_base64 else None,
+            "error": None,
+        }
+    )
+    return payload
+
+
+# ------- OWNER ASSISTANT ------- #
+
+@app.post("/chat/owner")
+async def chat_owner(req: ChatRequest):
+    try:
+        user_id = req.user_id
+        thread_id = f"own_{user_id}"
+        config = {"configurable": {"thread_id": thread_id}}
+
+        snapshot = own_graph.get_state(config)
+        previous_values = snapshot.values if snapshot else {}
+        messages = previous_values.get("messages", [])
+        messages.append(HumanMessage(content=req.message))
+
+        previous_language = previous_values.get("user_language")
+        previous_entities = previous_values.get("entities", {})
+        previous_conversation_state = previous_values.get("conversation_state")
+
+        state = {
+            "input": req.message,
+            "messages": messages,
+            "user_language": previous_language,
+            "intent": None,
+            "entities": previous_entities,
+            "conversation_state": previous_conversation_state,
+            "context": {
+                "user_id": req.user_id,
+                "plot_id": req.plot_id,
+            },
+            "analysis": None,
+            "final_output": None,
+            "final_json": None,
+        }
+
+        result = await own_graph.ainvoke(state, config)
+        payload = result.get("final_json") or {
+            "intent": result.get("intent") or "general",
+            "language": result.get("user_language") or "english",
+            "response": result.get("final_output") or "No response generated.",
+        }
+        if "data" not in payload and result.get("analysis"):
+            payload["data"] = result.get("analysis")
+        return payload
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/voicebot/owner")
+async def voice_chat_owner(request: VoiceChatRequest):
+    user_id = request.user_id
+    include_audio = request.include_audio is not False
+    user_message = (request.message or "").strip()
+
+    if not user_message and request.audio_base64:
+        transcribed, _ = transcribe_audio_base64(
+            request.audio_base64, request.content_type
+        )
+        user_message = (transcribed or "").strip()
+
+    if not user_message:
+        tts_lang = "en"
+        speak_text = VOICE_ERROR_COULDNT_HEAR
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+        return {
+            "intent": "general",
+            "language": tts_lang,
+            "response": speak_text,
+            "data": {},
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": None,
+            "error": "voice_input_failed",
+        }
+
+    thread_id = f"own_{user_id}"
+    config = {"configurable": {"thread_id": thread_id}}
+
+    snapshot = own_graph.get_state(config)
+    previous_values = snapshot.values if snapshot else {}
+    messages = previous_values.get("messages", [])
+    messages.append(HumanMessage(content=user_message))
+
+    state = {
+        "input": user_message,
+        "messages": messages,
+        "user_language": previous_values.get("user_language"),
+        "intent": None,
+        "entities": previous_values.get("entities", {}),
+        "conversation_state": previous_values.get("conversation_state"),
+        "context": {"user_id": user_id, "plot_id": request.plot_id},
+        "analysis": None,
+        "final_output": None,
+        "final_json": None,
+    }
+
+    try:
+        result = await own_graph.ainvoke(state, config)
+    except Exception:
+        speak_text = VOICE_ERROR_CHATBOT
+        tts_lang = "en"
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+        return {
+            "intent": "general",
+            "language": tts_lang,
+            "response": speak_text,
+            "data": {},
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message,
+            "error": "chatbot_error",
+        }
+
+    payload = result.get("final_json") or {
+        "intent": result.get("intent") or "general",
+        "language": result.get("user_language") or "english",
+        "response": result.get("final_output") or "",
+    }
+    if "data" not in payload and result.get("analysis"):
+        payload["data"] = result.get("analysis")
+
+    tts_lang = get_tts_lang(payload.get("language"))
+    speak_text = payload.get("response", "")
+    audio_base64_out = None
+    if include_audio and speak_text:
+        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+    payload.update(
+        {
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message if request.audio_base64 else None,
+            "error": None,
+        }
+    )
+    return payload
 
 
 

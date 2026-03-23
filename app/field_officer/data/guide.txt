@@ -112,3 +112,12 @@ IMPORTANT OPERATIONAL RULES
 4. Use the correct modules for each specific task to maintain organized and accurate records within the system.
 
 5. Plot identification numbers (plot_id) are required for all plot-specific operations and must be obtained by selecting the farmer through the View Farmer Plot section.
+
+12. TEAM CONNECT
+The Team Connect module provides a centralized platform to manage and interact with all users and operational entities within the system, including farmers, field officers, managers, vendors, factory head office, stock, bookings, and orders. It offers a real-time overview of all records, allowing users to quickly understand system activity and distribution. The directory feature enables searching and filtering by name, email, or role, making it easy to access detailed information for each entity. Additionally, this module supports internal communication, allowing users to contact farmers, coordinate with vendors, and communicate with team members, ensuring smooth workflow and effective collaboration.
+
+13. HARVESTING PLANNING
+The Harvesting Planning module is used to monitor crop readiness and plan harvesting activities efficiently by providing key insights such as total cultivated area, average distance of plots, expected yield, and recovery percentage. Users can apply filters like region, representative, sugarcane type, and variety to analyze specific data segments, while the map view helps visualize plot locations for better planning. The system also categorizes crop status into harvested, growing, partially harvested, and ready to harvest, enabling users to track progress and identify harvesting priorities. Brix value prediction further helps in determining the optimal harvesting time based on sugar content.
+
+14. AGROCLIMATIC MODULE
+The Agroclimatic module provides detailed environmental and soil-based insights to support better agricultural decision-making by allowing users to analyze data using filters such as soil pH, Brix range, yield forecast, and organic carbon percentage. It displays important metrics like total fields and total area while offering a satellite map view with biomass distribution levels ranging from very low to very high, helping users assess crop health across regions. The module also includes weather and rainfall analysis with graphical data for precipitation, temperature, wind speed, and humidity across daily, weekly, monthly, and yearly intervals, enabling users to plan irrigation, fertilization, and harvesting activities based on climatic conditions.
