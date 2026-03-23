@@ -603,6 +603,114 @@ async def chat(req: ChatRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/voicebot/field-officer")
+async def voice_chat_field_officer(request: VoiceChatRequest):
+    user_id = request.user_id
+    plot_id = str(request.plot_id) if request.plot_id is not None else None
+    include_audio = request.include_audio is not False
+
+    user_message = (request.message or "").strip()
+
+    if not user_message and request.audio_base64:
+        transcribed, _ = transcribe_audio_base64(
+            request.audio_base64, request.content_type
+        )
+        user_message = (transcribed or "").strip()
+
+    if not user_message:
+        tts_lang = "en"
+        speak_text = VOICE_ERROR_COULDNT_HEAR
+
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+        return {
+            "language": tts_lang,
+            "response": speak_text,
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": None,
+            "error": "voice_input_failed",
+        }
+
+    thread_id = f"fo_{user_id}_{plot_id}" if plot_id is not None else f"fo_{user_id}"
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        }
+    }
+
+    snapshot = fo_graph.get_state(config)
+    previous_values = snapshot.values if snapshot else {}
+
+    if previous_values.get("messages"):
+        messages = previous_values["messages"]
+    else:
+        messages = []
+
+    messages.append(HumanMessage(content=user_message))
+    previous_language = previous_values.get("user_language")
+    previous_entities = previous_values.get("entities", {})
+    previous_conversation_state = previous_values.get("conversation_state")
+
+    state = {
+        "input": user_message,
+        "messages": messages,
+        "user_language": previous_language,
+        "intent": None,
+        "entities": previous_entities,
+        "conversation_state": previous_conversation_state,
+        "context": {
+            "user_id": user_id,
+            "plot_id": plot_id
+        }
+    }
+
+    try:
+        result = await fo_graph.ainvoke(state, config)
+    except Exception:
+        speak_text = VOICE_ERROR_CHATBOT
+        tts_lang = "en"
+
+        audio_base64_out = None
+        if include_audio:
+            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+        return {
+            "language": tts_lang,
+            "response": speak_text,
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message,
+            "error": "chatbot_error",
+        }
+
+    final_response = result.get("final_output") or ""
+    user_language = result.get("user_language")
+    tts_lang = get_tts_lang(user_language)
+
+    speak_text = final_response
+    audio_base64_out = None
+
+    if include_audio and speak_text:
+        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+    return {
+        "language": user_language,
+        "intent": result.get("intent"),
+        "analysis": result.get("analysis"),
+        "response": final_response,
+        "speak_text": speak_text,
+        "audio_base64": audio_base64_out,
+        "transcribed": user_message if request.audio_base64 else None,
+        "error": None,
+    }
+
+
 
 
 

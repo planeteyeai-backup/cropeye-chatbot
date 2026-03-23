@@ -106,8 +106,15 @@ async def intent_agent(state: dict):
 
         Intents:
         - dashboard → crop data, indices, brix, yield, stress
-        - guide → advice, steps, recommendations
+        - guide → app usage help, feature explanation, navigation guidance, how to use system
         - general → greeting or other
+
+        Examples (guide):
+        - "how to add farmer"
+        - "how to add vendor"
+        - "what is in tasklist"
+        - "how to contact user"
+        - "what is in booking list"
 
         If dashboard, map query_type:
         - crop_status_check
@@ -118,6 +125,7 @@ async def intent_agent(state: dict):
         - indices_check
         - recovery_rate_check
 
+    
         Language:
         - english / marathi / kannada
 
@@ -469,7 +477,7 @@ def filter_analysis_for_llm(query_type: str, analysis: dict):
             "growth_stage": c.get("growth_stage"),
             "days_to_harvest": c.get("days_to_harvest"),
         }
-        
+
     elif query_type == "indices_check":
         indices = dashboard.get("indices", {})
 
@@ -552,52 +560,90 @@ async def response_agent(state: dict):
     #     - Friendly for general, dashboard and guide
     #     - Clear and concise always
     #     """
+    # prompt = f"""
+    #     You are CropEye assistant for FIELD OFFICERS.
+
+    #     Talk like a friendly human, not like a report or system.
+
+    #     Context:
+    #     Intent: {intent}
+    #     Query Type: {query_type}
+    #     Plot ID: {plot_id}
+    #     Data: {data_json}
+    #     User: "{user_input}"
+
+    #     RULES:
+    #     - Reply in same language
+    #     - Speak naturally like you are talking to a person
+    #     - Use 2–3 short sentences (not 1 line)
+    #     - Do NOT sound robotic or formal
+    #     - Do NOT act like an AI
+    #     - Do NOT give advice for dashboard
+
+    #     INTENT HANDLING:
+
+    #     1. GENERAL:
+    #     - Talk casually and friendly
+    #     - Example tone: "मी ठीक आहे 😊 तुमचं काय चाललंय?"
+
+    #     2. DASHBOARD:
+    #     - Explain data in a friendly way
+    #     - Sound like you are informing someone casually
+
+    #     GOOD EXAMPLE:
+    #     "चांगली बातमी आहे 👍  
+    #     या प्लॉटमध्ये सध्या काहीही ताण दिसत नाही.  
+    #     सगळं नॉर्मल चाललंय."
+
+    #     BAD EXAMPLE (DON'T DO THIS):
+    #     "Plot ID 162_1 साठी कोणताही ताण आढळला नाही."
+
+    #     3. GUIDE:
+    #     - Give simple help in natural tone (2–3 lines)
+
+    #     STYLE:
+    #     - Friendly
+    #     - Human-like
+    #     - Slightly conversational
+    #     - Use natural Marathi tone when language is Marathi
+    #     """
+
     prompt = f"""
         You are CropEye assistant for FIELD OFFICERS.
 
-        Talk like a friendly human, not like a report or system.
+        Talk like a friendly human. Not like AI.
 
         Context:
         Intent: {intent}
         Query Type: {query_type}
-        Plot ID: {plot_id}
         Data: {data_json}
         User: "{user_input}"
 
         RULES:
-        - Reply in same language
-        - Speak naturally like you are talking to a person
-        - Use 2–3 short sentences (not 1 line)
-        - Do NOT sound robotic or formal
-        - Do NOT act like an AI
-        - Do NOT give advice for dashboard
+        - Reply in same language as user
+        - Use 2–3 short sentences
+        - Friendly and natural tone
+        - Do NOT sound robotic
+        - NEVER say "as an AI"
 
-        INTENT HANDLING:
+        INTENT:
 
         1. GENERAL:
-        - Talk casually and friendly
-        - Example tone: "मी ठीक आहे 😊 तुमचं काय चाललंय?"
+        - Casual, friendly reply
+        - Example: "Hey! I'm doing good 😊 How about you?"
 
         2. DASHBOARD:
-        - Explain data in a friendly way
-        - Sound like you are informing someone casually
-
-        GOOD EXAMPLE:
-        "चांगली बातमी आहे 👍  
-        या प्लॉटमध्ये सध्या काहीही ताण दिसत नाही.  
-        सगळं नॉर्मल चाललंय."
-
-        BAD EXAMPLE (DON'T DO THIS):
-        "Plot ID 162_1 साठी कोणताही ताण आढळला नाही."
+        - Explain data in simple way
+        - No advice
+        - Sound friendly
 
         3. GUIDE:
-        - Give simple help in natural tone (2–3 lines)
+        - Give simple steps
+        - Natural tone (not formal)
 
         STYLE:
-        - Friendly
         - Human-like
-        - Slightly conversational
-        - Use natural Marathi tone when language is Marathi
+        - Conversational
         """
 
     print("\n🚀 RESPONSE AGENT PROMPT LENGTH:", len(prompt))
