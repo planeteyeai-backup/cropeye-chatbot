@@ -18,6 +18,9 @@ RUN pip install -r requirements.txt
 # Copy the rest of the application code
 COPY . .
 
+# Precompute embeddings at build time
+RUN python app/field_officer/rag_pipeline.py
+
 # Expose default port (Railway will still inject its own $PORT)
 EXPOSE 8000
 
