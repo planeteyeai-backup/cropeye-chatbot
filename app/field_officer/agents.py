@@ -172,7 +172,7 @@ async def intent_agent(state: dict):
         "intent": state["intent"],
         "language": parsed.get("language", "english"),
         "query_type": parsed_query_type,
-        "plot_id": plot_id_from_context   # ✅ ALWAYS from context
+        "plot_id": plot_id_from_context  
     }
 
     # Carry forward missing entities from memory for follow-up turns.
@@ -180,8 +180,7 @@ async def intent_agent(state: dict):
         if not new_entities.get(k):
             new_entities[k] = v
 
-    # Farmer-like continuity: when follow-up keeps dashboard query semantics,
-    # force dashboard intent so router does not jump to guide/general.
+  
     effective_query_type = new_entities.get("query_type")
     if (
         previous_intent == "dashboard"
@@ -216,17 +215,7 @@ async def dashboard_agent(state: dict):
         }
         return state
 
-    # data = await fetch_dashboard_data(plot_id)
-    # api_service = get_api_service()
-
-    # agro, harvest, stress, indices = await asyncio.gather(
-    #     api_service.get_agro_stats(plot_id),
-    #     api_service.get_harvest_status(plot_id),
-    #     api_service.get_stress_events(plot_id),
-    #     api_service.get_field_indices(plot_id),
-    #     return_exceptions=True  
-    # )
-
+   
     api_service = get_api_service()
 
     if dashboard_type == "stress_check":
@@ -283,21 +272,6 @@ async def dashboard_agent(state: dict):
     else:
         data = {}
 
-    # 👇 ADD THIS DEBUG
-    # print("AGRO DATA:", agro)
-    # print("HARVEST DATA:", harvest)
-    # print("STRESS DATA:", stress)
-    # print("INDICES DATA:", indices)
-
-    # def safe_data(res):
-    #     return res if isinstance(res, dict) else {}
-
-    # data = {
-    #     "agro": safe_data(agro),
-    #     "harvest": safe_data(harvest),
-    #     "stress": safe_data(stress),
-    #     "indices": indices if isinstance(indices, list) else []
-    # }
 
     if not data:
         state["analysis"] = {"error": "Dashboard data not available"}
@@ -360,33 +334,6 @@ async def dashboard_agent(state: dict):
             "max": brix.get("max")
         }
 
-    # elif dashboard_type == "indices_check":
-
-    #     raw = data.get("indices", [])
-    #     period = entities.get("time_period", "weekly")
-
-    #     grouped = defaultdict(list)
-
-    #     for item in raw:
-    #         dt = datetime.fromisoformat(item["date"])
-    #         key = f"{dt.year}-W{dt.isocalendar()[1]}"
-    #         grouped[key].append(item)
-
-    #     result = []
-
-    #     for key, items in grouped.items():
-    #         result.append({
-    #             "date": key,
-    #             "growth": mean([i["growth"] for i in items]),
-    #             "stress": mean([i["stress"] for i in items]),
-    #             "water": mean([i["water"] for i in items]),
-    #             "moisture": mean([i["moisture"] for i in items]),
-    #         })
-
-    #     analysis["dashboard"]["indices"] = {
-    #         "period": period,
-    #         "series": result
-    #     }
     elif dashboard_type == "indices_check":
 
         raw = await api_service.get_field_indices(plot_id)
@@ -432,8 +379,6 @@ async def guide_agent(state: dict):
 async def general_agent(state: dict):
 
     user_input = state.get("input")
-    # res_text = await call_llm(f"Reply politely: {user_input}")
-    # state["analysis"] = {"general": res_text}
     state["analysis"] = {"general": state.get("input")}
     return state
 
@@ -517,97 +462,6 @@ async def response_agent(state: dict):
 
     print("\n📏 ANALYSIS SIZE (chars):", len(data_json))
 
-    # prompt = f"""
-    #     You are CropEye assistant for FIELD OFFICERS.
-
-    #     ROLE:
-    #     - Data analyst (NOT advisor)
-
-    #     Context:
-    #     Intent: {intent}
-    #     Query Type: {query_type}
-    #     Plot ID: {plot_id}
-    #     Data: {data_json}
-    #     User: "{user_input}"
-
-    #     RULES:
-    #     - Reply in same language
-    #     - Keep response short (1–3 lines)
-    #     - No assumptions
-    #     - No unnecessary explanation
-
-    #     INTENT HANDLING:
-
-    #     1. GENERAL:
-    #     - Friendly, polite, human-like reply
-    #     - Natural conversation tone
-    #     - Do NOT explain
-    #     - Do NOT act like AI
-    #     - Just respond directly
-
-    #     2. DASHBOARD:
-    #     - Use ONLY given data
-    #     - Report observations clearly
-    #     - If value = 0 → "No issue detected"
-    #     - If data missing → "Data not available for this plot"
-    #     - No advice, no suggestions
-
-    #     3. GUIDE:
-    #     - Give short, practical answer
-    #     - Keep it simple and direct
-    #     - Max 2–3 steps
-
-    #     STYLE:
-    #     - Friendly for general, dashboard and guide
-    #     - Clear and concise always
-    #     """
-    # prompt = f"""
-    #     You are CropEye assistant for FIELD OFFICERS.
-
-    #     Talk like a friendly human, not like a report or system.
-
-    #     Context:
-    #     Intent: {intent}
-    #     Query Type: {query_type}
-    #     Plot ID: {plot_id}
-    #     Data: {data_json}
-    #     User: "{user_input}"
-
-    #     RULES:
-    #     - Reply in same language
-    #     - Speak naturally like you are talking to a person
-    #     - Use 2–3 short sentences (not 1 line)
-    #     - Do NOT sound robotic or formal
-    #     - Do NOT act like an AI
-    #     - Do NOT give advice for dashboard
-
-    #     INTENT HANDLING:
-
-    #     1. GENERAL:
-    #     - Talk casually and friendly
-    #     - Example tone: "मी ठीक आहे 😊 तुमचं काय चाललंय?"
-
-    #     2. DASHBOARD:
-    #     - Explain data in a friendly way
-    #     - Sound like you are informing someone casually
-
-    #     GOOD EXAMPLE:
-    #     "चांगली बातमी आहे 👍  
-    #     या प्लॉटमध्ये सध्या काहीही ताण दिसत नाही.  
-    #     सगळं नॉर्मल चाललंय."
-
-    #     BAD EXAMPLE (DON'T DO THIS):
-    #     "Plot ID 162_1 साठी कोणताही ताण आढळला नाही."
-
-    #     3. GUIDE:
-    #     - Give simple help in natural tone (2–3 lines)
-
-    #     STYLE:
-    #     - Friendly
-    #     - Human-like
-    #     - Slightly conversational
-    #     - Use natural Marathi tone when language is Marathi
-    #     """
 
     prompt = f"""
         You are CropEye assistant for FIELD OFFICERS.

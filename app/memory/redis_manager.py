@@ -59,7 +59,7 @@ class RedisManager:
                 self.client.setex(key, ttl, data)
             else:
                 self.client.set(key, data)
-            self._debug_log_cache(key, value, ttl)
+            # self._debug_log_cache(key, value, ttl)
 
         except Exception as e:
             logger.warning(f"Redis SET failed: {e}")
