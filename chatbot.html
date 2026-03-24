@@ -586,6 +586,13 @@
             <h1>CropEye Chatbot</h1>
             <div class="header-actions">
                 <div class="language-selector-small">
+                    <label for="botTypeSelect">🤖</label>
+                    <select id="botTypeSelect" title="Select chatbot type">
+                        <option value="farmer">Farmer Chatbot</option>
+                        <option value="field_officer">Field Officer Chatbot</option>
+                    </select>
+                </div>
+                <div class="language-selector-small">
                     <label for="headerReportLanguage">🌐</label>
                     <select id="headerReportLanguage" title="Select report language">
                         <option value="en">English</option>
@@ -716,6 +723,7 @@
         const exportDOC = document.getElementById('exportDOC');
         const reportLanguage = document.getElementById('reportLanguage');
         const headerReportLanguage = document.getElementById('headerReportLanguage');
+        const botTypeSelect = document.getElementById('botTypeSelect');
 
         // ==================== UTILITY FUNCTIONS ====================
         
@@ -895,10 +903,14 @@
         async function sendChatMessage(message) {
             const plotId = getPlotId();
 
-            if (!plotId) {
-                showStatus('Error: plot_id not found. Please set test plot_id or ensure plot_id is in localStorage', 'error');
-                console.error('[Chat] plot_id missing');
-                return;
+            const botType = botTypeSelect.value; // 'farmer' | 'field_officer'
+
+            if (botType === 'farmer') {
+                if (!plotId) {
+                    showStatus('Error: plot_id not found. Please set test plot_id or ensure plot_id is in localStorage', 'error');
+                    console.error('[Chat] plot_id missing');
+                    return;
+                }
             }
 
             if (!message.trim()) {
@@ -910,15 +922,16 @@
                 setLoadingState(true);
                 showTypingIndicator();
 
-                console.log('[API] Calling POST /chat with plot_id:', plotId, 'message:', message);
+                const endpoint = botType === 'farmer' ? '/chat/farmer' : '/chat/field_officer';
+                console.log('[API] Calling POST', endpoint, 'with plot_id:', plotId, 'message:', message);
 
-                const response = await fetch(`${API_BASE_URL}/chat`, {
+                const response = await fetch(`${API_BASE_URL}${endpoint}`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
-                        plot_id: plotId,
+                        plot_id: plotId || null,
                         message: message
                     })
                 });
@@ -928,7 +941,7 @@
                 }
 
                 const data = await response.json();
-                console.log('[API] POST /chat response:', data);
+                console.log('[API] POST response:', data);
 
                 removeTypingIndicator();
 
@@ -936,12 +949,12 @@
                     throw new Error(data.error);
                 }
 
-                if (data.status && data.status !== 'ready') {
+                if (botType === 'farmer' && data.status && data.status !== 'ready') {
                     addMessage(data.message || 'Plot data still loading. Please wait...', false);
                     return;
                 }
 
-                const botResponse = data.response || 'No response received';
+                const botResponse = data.response || data.final_output || 'No response received';
 
                 addMessage(botResponse, false);
 
@@ -967,25 +980,30 @@
         async function sendVoiceChatMessage(audioBase64, contentType = 'audio/webm') {
             const plotId = getPlotId();
 
-            if (!plotId) {
-                showStatus('Error: plot_id not found. Please set test plot_id or ensure plot_id is in localStorage', 'error');
-                console.error('[Voice Chat] plot_id missing');
-                return;
+            const botType = botTypeSelect.value; // 'farmer' | 'field_officer'
+
+            if (botType === 'farmer') {
+                if (!plotId) {
+                    showStatus('Error: plot_id not found. Please set test plot_id or ensure plot_id is in localStorage', 'error');
+                    console.error('[Voice Chat] plot_id missing');
+                    return;
+                }
             }
 
             try {
                 setLoadingState(true);
                 showTypingIndicator();
 
-                console.log('[API] Calling POST /voice/chat with plot_id:', plotId);
+                const endpoint = botType === 'farmer' ? '/voicebot/farmer' : '/voicebot/field-officer';
+                console.log('[API] Calling POST', endpoint, 'with plot_id:', plotId);
 
-                const response = await fetch(`${API_BASE_URL}/voice/chat`, {
+                const response = await fetch(`${API_BASE_URL}${endpoint}`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
-                        plot_id: plotId,
+                        plot_id: plotId || null,
                         audio_base64: audioBase64,
                         content_type: contentType,
                         include_audio: true,
@@ -998,7 +1016,7 @@
                 }
 
                 const data = await response.json();
-                console.log('[API] POST /voice/chat response:', data);
+                console.log('[API] POST voice response:', data);
 
                 removeTypingIndicator();
 
@@ -1006,7 +1024,7 @@
                     throw new Error(data.error || 'Voice input failed');
                 }
 
-                if (data.status && data.status !== 'ready') {
+                if (botType === 'farmer' && data.status && data.status !== 'ready') {
                     addMessage(data.message || 'Plot data still loading. Please wait...', false);
                     return;
                 }
@@ -1334,6 +1352,46 @@
         });
 
         /**
+         * Handle Bot Type change
+         */
+        botTypeSelect.addEventListener('change', () => {
+            const botType = botTypeSelect.value;
+
+            // Farmer requires initialization; Field Officer can chat immediately
+            if (botType === 'farmer') {
+                // Reset chat gating based on initialization
+                const plotId = getPlotId();
+                if (plotId) {
+                    // Not necessarily initialized; keep disabled until user clicks Initialize
+                    disableChat();
+                } else {
+                    disableChat();
+                }
+
+                // Show init section and report button for farmer
+                document.querySelector('.init-section').style.display = '';
+                document.querySelector('.test-section').style.display = '';
+                generateReportButton.style.display = '';
+            } else {
+                // Enable chat immediately for Field Officer
+                enableChat();
+                // Hide farmer-specific controls
+                document.querySelector('.init-section').style.display = 'none';
+                document.querySelector('.test-section').style.display = 'none';
+                generateReportButton.style.display = 'none';
+
+                // If empty state mentions initialization, update it
+                const emptyState = chatMessages.querySelector('.empty-state');
+                if (emptyState) {
+                    emptyState.textContent = 'You can start chatting now.';
+                }
+            }
+
+            // Clear status message on switch
+            clearStatus();
+        });
+
+        /**
          * Handle Send button click
          */
         sendButton.addEventListener('click', async () => {
@@ -1452,8 +1510,15 @@
                 console.log('[Init] Found plot_id:', plotId);
             }
 
-            // Chat is disabled by default
-            disableChat();
+            // Set default bot type
+            botTypeSelect.value = 'farmer';
+
+            // Chat gating depends on bot type: Farmer disabled until initialization; FO enabled
+            if (botTypeSelect.value === 'farmer') {
+                disableChat();
+            } else {
+                enableChat();
+            }
 
             // Enable report button only if plot is initialized
             generateReportButton.disabled = !plotId;
