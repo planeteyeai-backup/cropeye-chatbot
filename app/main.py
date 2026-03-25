@@ -3,7 +3,7 @@
 import json
 import base64
 import asyncio
-from typing import Optional
+from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 from datetime import datetime, timedelta
 from langchain_core.messages import HumanMessage
@@ -15,15 +15,21 @@ import time
 
 from app.utils.timer import Timer
 from app.graph.graph import build_graph   
-from app.services.api_service import get_api_service
+from app.services.api_service import get_api_service, EVENTS_API_URL
 from app.services.farm_context_service import get_farm_context
 from app.memory.redis_manager import redis_manager
-from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang, )
+from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang,
+    clean_text_for_tts  )
 import logging
 
 from app.field_officer.graph import field_officer_graph
 from app.manager.graph import manager_graph
+from app.manager.agents import manager_profile_from_contact_api
 from app.owner.graph import owner_graph
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import Security
+
+security = HTTPBearer()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -50,6 +56,7 @@ class ChatRequest(BaseModel):
     message: str
     user_id: Optional[int] = None  
     plot_id: Optional[str] = None
+    # auth_token: Optional[str] = None
 
 class ChatResponse(BaseModel):
     response: str
@@ -58,12 +65,56 @@ class ChatResponse(BaseModel):
 class InitializePlotRequest(BaseModel):
     plot_id: str  
 
+class InitializeManagerRequest(BaseModel):
+    """
+    Body is optional/empty.
+    We rely on the Authorization header JWT to identify the manager and derive user_id.
+    """
+    pass
+
+class CacheManagerAgroStatsRequest(BaseModel):
+    user_id: int
+
+class ManagerChatRequest(BaseModel):
+    message: str
+    field_officer_id: int
+    plot_id: str
+    farmer_id: Optional[int] = None
+    # optional (for backward compatibility); otherwise we decode it from JWT
+    user_id: Optional[int] = None
+
+def _extract_user_id_from_token(token: str) -> Optional[int]:
+    """
+    Extract `user_id` claim from JWT without verifying signature.
+    Used only for routing/Redis keys after login.
+    """
+    if not token:
+        return None
+    token = str(token).strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    parts = token.split(".")
+    if len(parts) < 2:
+        return None
+    try:
+        payload_b64 = parts[1]
+        payload_b64 += "=" * ((4 - len(payload_b64) % 4) % 4)
+        payload_json = base64.urlsafe_b64decode(payload_b64.encode("utf-8")).decode("utf-8")
+        payload = json.loads(payload_json)
+        val = payload.get("user_id") or payload.get("userId") or payload.get("id") or payload.get("sub")
+        if val is None:
+            return None
+        return int(val)
+    except Exception:
+        return None
+
 class VoiceChatRequest(BaseModel):
     message: Optional[str] = None
     audio_base64: Optional[str] = None
     content_type: Optional[str] = None 
     user_id: Optional[int] = None
     plot_id: Optional[str] = None
+    auth_token: Optional[str] = None
     include_audio: Optional[bool] = True 
 
 @app.on_event("startup")
@@ -218,6 +269,36 @@ async def run_initialization(plot_id, token):
         redis_manager.set_plot_status(plot_id, "failed")
 
 
+async def run_manager_contact_initialization(user_id: int, auth_token: Optional[str]):
+    """Fetch /users/contact-details/ and cache manager hierarchy (mirror farmer initialize-plot flow)."""
+    redis_manager.set_manager_contact_status(user_id, "processing")
+    try:
+        if not auth_token:
+            logger.error("Manager contact init: missing auth token")
+            redis_manager.set_manager_contact_status(user_id, "failed")
+            return
+        api = get_api_service(auth_token)
+        data = await api.get_manager_contact_details()
+        if not isinstance(data, dict) or data.get("error"):
+            logger.error(
+                "Manager contact init failed: %s",
+                (data or {}).get("error"),
+            )
+            redis_manager.set_manager_contact_status(user_id, "failed")
+            return
+        profile = manager_profile_from_contact_api(data)
+        redis_manager.set_manager_contact_cache(user_id, profile, ttl=86400)
+        redis_manager.set_manager_contact_status(user_id, "ready")
+        logger.info(
+            "Manager contact cache ready user_id=%s summary=%s",
+            user_id,
+            profile.get("summary"),
+        )
+    except Exception:
+        logger.exception("Manager contact initialization failed")
+        redis_manager.set_manager_contact_status(user_id, "failed")
+
+
 @app.get("/")
 def root():
     return {
@@ -245,6 +326,283 @@ async def initialize_plot(request: InitializePlotRequest):
         "status": "initializing",
         "message": "All APIs are being fetched in background"
     }
+
+
+@app.post("/initialize-manager")
+async def initialize_manager(
+    request: Optional[InitializeManagerRequest] = None,
+    credentials: HTTPAuthorizationCredentials = Security(security),
+):
+    """
+    Call once after manager login (with Bearer token).
+    Fetches /users/contact-details/ and caches it in Redis by user_id (same idea as /initialize-plot).
+    """
+    auth_token = credentials.credentials if credentials else None
+    if not auth_token:
+        raise HTTPException(status_code=401, detail="Missing Authorization header")
+    auth_token = str(auth_token).strip()
+    user_id = _extract_user_id_from_token(auth_token)
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id missing and could not be decoded from token")
+    await run_manager_contact_initialization(user_id, auth_token)
+    status = redis_manager.get_manager_contact_status(user_id)
+    if status == "ready":
+        return {
+            "status": "ready",
+            "message": "Manager contact details cached successfully",
+            "user_id": user_id,
+        }
+    return {
+        "status": status or "failed",
+        "message": "Could not cache manager contact details. Check token and logs.",
+        "user_id": user_id,
+    }
+
+
+@app.post("/refresh-manager-contact")
+async def refresh_manager_contact(
+    request: Optional[InitializeManagerRequest] = None,
+    credentials: HTTPAuthorizationCredentials = Security(security),
+):
+    """Re-fetch contact-details from backend and overwrite Redis cache."""
+    auth_token = credentials.credentials if credentials else None
+    if not auth_token:
+        raise HTTPException(status_code=401, detail="Missing Authorization header")
+    auth_token = str(auth_token).strip()
+    user_id = _extract_user_id_from_token(auth_token)
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id missing and could not be decoded from token")
+    await run_manager_contact_initialization(user_id, auth_token)
+    status = redis_manager.get_manager_contact_status(user_id)
+    return {
+        "status": status or "failed",
+        "user_id": user_id,
+        "message": "refresh complete" if status == "ready" else "refresh failed — see logs",
+    }
+
+def _alias_from_name(name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    parts = str(name).strip().split()
+    if not parts:
+        return None
+    return parts[0].lower()
+
+
+@app.post("/cache-manager-agro-stats")
+async def cache_manager_agro_stats(request: CacheManagerAgroStatsRequest):
+    """
+    Cache dashboard-required event aggregates (agro/harvest/stress/indices)
+    for all plots that belong to this manager's farmers/field-officers.
+    """
+    user_id = request.user_id
+    if user_id is None:
+        raise HTTPException(status_code=400, detail="user_id is required")
+
+    profile = redis_manager.get_manager_contact_cache(user_id)
+    if not profile or profile.get("error"):
+        raise HTTPException(
+            status_code=400,
+            detail="manager contact cache missing/failed; call POST /initialize-manager first",
+        )
+
+    public_plots = redis_manager.get("public_plots")
+    if not public_plots:
+        raise HTTPException(status_code=500, detail="public_plots cache missing; restart server to re-preload")
+
+    redis_manager.set(f"mgr_agro_status:{user_id}", "processing", ttl=86400)
+
+    manager_field_officers = profile.get("field_officers") or []
+    alias_to_field_officer_id: Dict[str, Any] = {}
+    manager_field_officer_ids: set = set()
+    for fo in manager_field_officers:
+        fo_id = fo.get("id")
+        if fo_id is not None:
+            manager_field_officer_ids.add(str(fo_id))
+        alias = _alias_from_name(fo.get("name"))
+        if fo_id is not None and alias:
+            alias_to_field_officer_id[alias] = fo_id
+
+    manager_farmers = profile.get("farmers") or []
+    manager_farmer_ids = set()
+    manager_farmer_names = set()
+    for f in manager_farmers:
+        fid = f.get("id")
+        if fid is not None:
+            manager_farmer_ids.add(str(fid))
+        name = f.get("name")
+        if name:
+            manager_farmer_names.add(str(name).strip().lower())
+
+    field_officer_plots: Dict[Any, set] = {}
+    farmer_plots: Dict[Any, set] = {}
+    all_plot_ids: set = set()
+
+    for officer in public_plots.get("field_officers", []) or []:
+        officer_first = officer.get("first_name") or ""
+        officer_name_alias = str(officer_first).strip().lower() or None
+        officer_id = officer.get("id")
+
+        for farmer in officer.get("farmers", []) or []:
+            farmer_id = farmer.get("id") or farmer.get("fastapi_farmer_id") or farmer.get("farmer_id") or None
+            farmer_name = farmer.get("name") or farmer.get("full_name") or ""
+            farmer_name_l = str(farmer_name).strip().lower()
+
+            is_manager_farmer = False
+            if farmer_id is not None and str(farmer_id) in manager_farmer_ids:
+                is_manager_farmer = True
+            elif farmer_name_l and farmer_name_l in manager_farmer_names:
+                is_manager_farmer = True
+
+            if not is_manager_farmer:
+                continue
+
+            plot_list = farmer.get("plots", []) or []
+            public_fo_alias = farmer.get("field_officer") or officer_name_alias or _alias_from_name(officer.get("name"))
+            if isinstance(public_fo_alias, str):
+                public_fo_alias = public_fo_alias.strip().lower()
+            else:
+                public_fo_alias = None
+
+            resolved_fo_id = None
+            if officer_id is not None and str(officer_id) in manager_field_officer_ids:
+                resolved_fo_id = officer_id
+            if resolved_fo_id is None and public_fo_alias:
+                resolved_fo_id = alias_to_field_officer_id.get(public_fo_alias)
+
+            for plot in plot_list:
+                plot_id = (
+                    plot.get("fastapi_plot_id")
+                    or plot.get("id")
+                    or plot.get("plot_id")
+                    or plot.get("plot_name")
+                )
+                if plot_id is None:
+                    continue
+                plot_id = str(plot_id)
+                all_plot_ids.add(plot_id)
+                if resolved_fo_id is not None:
+                    field_officer_plots.setdefault(resolved_fo_id, set()).add(plot_id)
+                if farmer_id is not None:
+                    farmer_plots.setdefault(str(farmer_id), set()).add(plot_id)
+
+    # Cache allowed plot ids for validation in /chat/manager
+    for fo_id, plots_set in field_officer_plots.items():
+        redis_manager.set(f"mgr_allowed_plots:{user_id}:{fo_id}", list(plots_set), ttl=86400)
+    for farmer_id, plots_set in farmer_plots.items():
+        redis_manager.set(f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}", list(plots_set), ttl=86400)
+    redis_manager.set(f"mgr_allowed_plots_all:{user_id}", list(all_plot_ids), ttl=86400)
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    api = get_api_service(None)
+
+    # Bulk agro stats (much fewer HTTP calls than per-plot)
+    agro_raw: Dict[str, Any] = {}
+    try:
+        resp = await api.client.get(
+            f"{EVENTS_API_URL}/plots/agroStats",
+            params={"end_date": today},
+            headers=api._get_headers(),
+        )
+        if resp.status_code == 200 and isinstance(resp.json(), dict):
+            agro_raw = resp.json()
+    except Exception:
+        agro_raw = {}
+
+    for plot_id in all_plot_ids:
+        agro = None
+        if plot_id in agro_raw:
+            agro = agro_raw.get(plot_id)
+        else:
+            # Some keys may arrive quoted or not fully normalized
+            for k, v in agro_raw.items():
+                if str(k).replace('"', "") == plot_id:
+                    agro = v
+                    break
+        if agro is not None:
+            redis_manager.set(f"agro_stats_{plot_id}_{today}", agro, ttl=3600)
+
+    # Per-plot harvest/stress/indices
+    sem = asyncio.Semaphore(6)
+
+    async def process_plot(pid: str):
+        async with sem:
+            try:
+                harvest = await api.get_harvest_status(pid)
+                redis_manager.set(f"harvest_status_{pid}", harvest, ttl=3600)
+            except Exception:
+                pass
+            try:
+                stress = await api.get_stress_events(pid)
+                redis_manager.set(f"stress_{pid}", stress, ttl=3600)
+            except Exception:
+                pass
+            try:
+                indices = await api.get_field_indices(pid, start_date=None, end_date=today)
+                redis_manager.set(f"indices_{pid}_None_{today}", indices, ttl=43200)
+            except Exception:
+                pass
+
+    await asyncio.gather(*[process_plot(pid) for pid in all_plot_ids])
+
+    redis_manager.set(f"mgr_agro_status:{user_id}", "ready", ttl=86400)
+    return {
+        "status": "ready",
+        "user_id": user_id,
+        "total_plots": len(all_plot_ids),
+        "field_officers_mapped": len(field_officer_plots),
+        "farmer_contacts_mapped": len(farmer_plots),
+    }
+
+
+def _manager_cache_gate_response(user_id: Optional[int]):
+    """Require initialized manager cache before /chat/manager (farmer-style gate)."""
+    if user_id is None:
+        return {
+            "intent": "general",
+            "language": "english",
+            "response": "user_id is required. Pass the same user_id used with POST /initialize-manager.",
+            "data": {"error": "user_id_required"},
+        }
+    status = redis_manager.get_manager_contact_status(user_id)
+    if status is None:
+        return {
+            "intent": "general",
+            "language": "english",
+            "response": "Manager workspace not initialized. Please call POST /initialize-manager with your Bearer token first.",
+            "data": {"error": "manager_not_initialized"},
+        }
+    if status == "processing":
+        return {
+            "intent": "general",
+            "language": "english",
+            "response": "Manager data is still loading. Please wait...",
+            "data": {"status": "processing"},
+        }
+    if status == "failed":
+        return {
+            "intent": "general",
+            "language": "english",
+            "response": "Manager data failed to load. Call POST /initialize-manager again with a valid token.",
+            "data": {"status": "failed"},
+        }
+    if status != "ready":
+        return {
+            "intent": "general",
+            "language": "english",
+            "response": "Manager cache is not ready. Call POST /initialize-manager.",
+            "data": {"status": status},
+        }
+    cached = redis_manager.get_manager_contact_cache(user_id)
+    if not cached:
+        return {
+            "intent": "general",
+            "language": "english",
+            "response": "Manager cache is missing. Call POST /initialize-manager again.",
+            "data": {"error": "manager_cache_missing"},
+        }
+    return None
+
 
 @app.post("/chat/farmer")
 async def chat(request: ChatRequest):
@@ -374,8 +732,9 @@ async def voice_chat(request: VoiceChatRequest):
 
     user_message = (request.message or "").strip()
 
+    detected_lang = None
     if not user_message and request.audio_base64:
-        transcribed, _ = transcribe_audio_base64(
+        transcribed, detected_lang = transcribe_audio_base64(
             request.audio_base64, request.content_type
         )
         user_message = (transcribed or "").strip()
@@ -386,7 +745,7 @@ async def voice_chat(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -460,7 +819,7 @@ async def voice_chat(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -474,13 +833,15 @@ async def voice_chat(request: VoiceChatRequest):
 
     final_response = result.get("final_response") or ""
     user_language = result.get("user_language")
-    tts_lang = get_tts_lang(user_language)
+    # tts_lang = get_tts_lang(user_language)
+    tts_lang = get_tts_lang(detected_lang or user_language)
 
-    speak_text = final_response
+    # speak_text = final_response
+    speak_text = clean_text_for_tts(final_response)
     audio_base64_out = None
 
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     return {
@@ -627,7 +988,7 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -680,7 +1041,7 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -700,7 +1061,7 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
     audio_base64_out = None
 
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     return {
@@ -718,10 +1079,51 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
 # ------- MANAGER ASSISTANT ------- #
 
 @app.post("/chat/manager")
-async def chat_manager(req: ChatRequest):
+async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCredentials = Security(security)):
     try:
-        user_id = req.user_id
-        thread_id = f"mgr_{user_id}"
+        auth_token = credentials.credentials if credentials else None
+        if not auth_token:
+            raise HTTPException(status_code=401, detail="Missing Authorization header")
+        user_id = req.user_id or _extract_user_id_from_token(auth_token)
+        if not user_id:
+            raise HTTPException(status_code=400, detail="user_id missing and could not be decoded from token")
+
+        plot_id = str(req.plot_id)
+        field_officer_id = req.field_officer_id
+        farmer_id = req.farmer_id
+
+        gate = _manager_cache_gate_response(user_id)
+        if gate:
+            return gate
+
+        allowed_plots = redis_manager.get(f"mgr_allowed_plots:{user_id}:{field_officer_id}")
+        if not allowed_plots:
+            return {
+                "intent": "general",
+                "language": "english",
+                "response": "Manager plots for this field-officer are not cached. Call POST /cache-manager-agro-stats first.",
+                "data": {"error": "manager_plots_not_cached_for_field_officer"},
+            }
+        allowed_plot_set = {str(pid) for pid in (allowed_plots or [])}
+        if plot_id not in allowed_plot_set:
+            return {
+                "intent": "general",
+                "language": "english",
+                "response": "Selected plot does not belong to the chosen field-officer. Please select a valid combination.",
+                "data": {"error": "plot_field_officer_mismatch"},
+            }
+
+        if farmer_id is not None:
+            allowed_farmer_plots = redis_manager.get(f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}")
+            if allowed_farmer_plots and plot_id not in {str(pid) for pid in allowed_farmer_plots}:
+                return {
+                    "intent": "general",
+                    "language": "english",
+                    "response": "Selected plot does not belong to the chosen farmer. Please select a valid combination.",
+                    "data": {"error": "plot_farmer_mismatch"},
+                }
+
+        thread_id = f"mgr_{user_id}_{field_officer_id}_{plot_id}"
         config = {"configurable": {"thread_id": thread_id}}
 
         snapshot = mgr_graph.get_state(config)
@@ -732,6 +1134,17 @@ async def chat_manager(req: ChatRequest):
         previous_language = previous_values.get("user_language")
         previous_entities = previous_values.get("entities", {})
         previous_conversation_state = previous_values.get("conversation_state")
+        previous_context = previous_values.get("context", {})
+        auth_token = auth_token or previous_context.get("auth_token")
+        cached_profile = redis_manager.get_manager_contact_cache(user_id)
+        plot_cached = redis_manager.get_plot_cached_data(plot_id)
+        if not plot_cached or not any(plot_cached.get(k) for k in ("agro", "harvest", "stress", "indices")):
+            return {
+                "intent": "general",
+                "language": "english",
+                "response": "Plot dashboard data not cached. Call POST /cache-manager-agro-stats first.",
+                "data": {"error": "plot_data_not_cached"},
+            }
 
         state = {
             "input": req.message,
@@ -741,8 +1154,13 @@ async def chat_manager(req: ChatRequest):
             "entities": previous_entities,
             "conversation_state": previous_conversation_state,
             "context": {
-                "user_id": req.user_id,
-                "plot_id": req.plot_id,
+                "user_id": user_id,
+                "plot_id": plot_id,
+                "auth_token": auth_token,
+                "cached_manager_contact": cached_profile,
+                "cached_data": plot_cached,
+                "field_officer_id": field_officer_id,
+                "farmer_id": farmer_id,
             },
             "analysis": None,
             "final_output": None,
@@ -779,7 +1197,7 @@ async def voice_chat_manager(request: VoiceChatRequest):
         speak_text = VOICE_ERROR_COULDNT_HEAR
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -791,6 +1209,29 @@ async def voice_chat_manager(request: VoiceChatRequest):
             "transcribed": None,
             "error": "voice_input_failed",
         }
+
+    gate = _manager_cache_gate_response(user_id)
+    if gate:
+        tts_lang = "en"
+        speak_text = gate.get("response") or ""
+        audio_base64_out = None
+        if include_audio and speak_text:
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+        out = dict(gate)
+        out.update(
+            {
+                "speak_text": speak_text,
+                "audio_base64": audio_base64_out,
+                "transcribed": user_message,
+                "error": "manager_cache_gate",
+            }
+        )
+        return out
+
+    cached_profile = redis_manager.get_manager_contact_cache(user_id)
+    plot_id = str(request.plot_id) if request.plot_id is not None else None
+    plot_cached = redis_manager.get_plot_cached_data(plot_id) if plot_id else {}
 
     thread_id = f"mgr_{user_id}"
     config = {"configurable": {"thread_id": thread_id}}
@@ -807,7 +1248,13 @@ async def voice_chat_manager(request: VoiceChatRequest):
         "intent": None,
         "entities": previous_values.get("entities", {}),
         "conversation_state": previous_values.get("conversation_state"),
-        "context": {"user_id": user_id, "plot_id": request.plot_id},
+        "context": {
+            "user_id": user_id,
+            "plot_id": plot_id,
+            "auth_token": request.auth_token or (previous_values.get("context", {}) or {}).get("auth_token"),
+            "cached_manager_contact": cached_profile,
+            "cached_data": plot_cached,
+        },
         "analysis": None,
         "final_output": None,
         "final_json": None,
@@ -820,7 +1267,7 @@ async def voice_chat_manager(request: VoiceChatRequest):
         tts_lang = "en"
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes =  awaittext_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -845,7 +1292,7 @@ async def voice_chat_manager(request: VoiceChatRequest):
     speak_text = payload.get("response", "")
     audio_base64_out = None
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     payload.update(
@@ -923,7 +1370,7 @@ async def voice_chat_owner(request: VoiceChatRequest):
         speak_text = VOICE_ERROR_COULDNT_HEAR
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -964,7 +1411,7 @@ async def voice_chat_owner(request: VoiceChatRequest):
         tts_lang = "en"
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -989,7 +1436,7 @@ async def voice_chat_owner(request: VoiceChatRequest):
     speak_text = payload.get("response", "")
     audio_base64_out = None
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     payload.update(

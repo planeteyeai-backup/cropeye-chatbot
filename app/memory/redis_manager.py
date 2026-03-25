@@ -38,13 +38,29 @@ class RedisManager:
         This helps inspect what data is being cached.
         """
         try:
+            # Write to repo root so it's easy to find regardless of server CWD.
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+            log_path = os.path.join(repo_root, "redis_debug.log")
+
+            raw_preview = None
+            preview_len = 0
+            try:
+                raw = orjson.dumps(value)
+                preview_len = len(raw)
+                raw_preview = raw[:1200].decode("utf-8", errors="ignore")
+            except Exception:
+                raw_preview = str(value)[:1200]
+                preview_len = len(str(value))
+
             record = {
                 "key": key,
                 "ttl": ttl,
-                "value": value
+                "value_type": type(value).__name__,
+                "value_bytes": preview_len,
+                "value_preview": raw_preview,
             }
-         
-            with open("redis_debug.log", "ab") as f:
+
+            with open(log_path, "ab") as f:
                 f.write(orjson.dumps(record))
                 f.write(b"\n")
         except Exception as e:
@@ -59,7 +75,22 @@ class RedisManager:
                 self.client.setex(key, ttl, data)
             else:
                 self.client.set(key, data)
-            # self._debug_log_cache(key, value, ttl)
+            # Dump only the keys that are relevant to manager debugging.
+            # We log a small preview to avoid flooding or writing huge payloads.
+            k = str(key)
+            relevant_prefixes = (
+                "mgr_contact:",
+                "mgr_agro_status:",
+                "mgr_allowed_plots:",
+                "mgr_allowed_farmer_plots:",
+                "mgr_allowed_plots_all:",
+                "agro_stats_",
+                "harvest_status_",
+                "stress_",
+                "indices_",
+            )
+            if k.startswith(relevant_prefixes):
+                self._debug_log_cache(key, value, ttl)
 
         except Exception as e:
             logger.warning(f"Redis SET failed: {e}")
@@ -130,5 +161,23 @@ class RedisManager:
             k: self._deserialize(v) if v else None
             for k, v in zip(keys.keys(), values)
         }
+
+    # ---------- Manager (contact-details cache, per user_id) ----------
+    def set_manager_contact_status(self, user_id, status: str):
+        key = f"mgr_contact_status:{user_id}"
+        self.client.set(key, status)
+
+    def get_manager_contact_status(self, user_id):
+        key = f"mgr_contact_status:{user_id}"
+        status = self.client.get(key)
+        if not status:
+            return None
+        return status.decode() if isinstance(status, (bytes, bytearray)) else str(status)
+
+    def set_manager_contact_cache(self, user_id, data, ttl=86400):
+        self.set(f"mgr_contact:{user_id}", data, ttl=ttl)
+
+    def get_manager_contact_cache(self, user_id):
+        return self.get(f"mgr_contact:{user_id}")
 
 redis_manager = RedisManager()

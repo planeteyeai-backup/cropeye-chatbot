@@ -106,7 +106,7 @@ async def intent_agent(state: dict):
         Return ONLY valid JSON. No explanation.
 
         Intents:
-        - dashboard → crop data, indices, brix, yield, stress
+        - dashboard → crop data, indices, brix, yield, stress , growth stage 
         - guide → app usage help, feature explanation, navigation guidance, how to use system
         - general → greeting or other
 

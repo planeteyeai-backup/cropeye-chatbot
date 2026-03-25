@@ -72,6 +72,7 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         - harvesting
         - agroclimatic
         - dashboard
+        - manager_profile
         - guide
         - general
 
@@ -79,6 +80,7 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         - harvesting -> harvest planning and readiness
         - agroclimatic -> weather/soil/brix/yield/organic-carbon/biomass climate analysis
         - dashboard -> crop data, indices, stress, brix, yield, recovery
+        - manager_profile -> manager's own field-officer/farmer/plot counts and assigned structure
         - guide -> app usage/navigation help
         - general -> greeting and other
 
@@ -90,6 +92,7 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         - harvesting: ready_fields, harvest_schedule, crop_maturity, priority_fields
         - agroclimatic: weather_impact, agro_risk, irrigation_suggestion, seasonal_insight
         - dashboard: crop_status_check, biomass_check, yield_info, stress_check, sugar_content_check, indices_check, recovery_rate_check
+        - manager_profile: personal_summary, team_overview
 
         Language:
         - Detect actual user language name (not restricted to fixed list)
@@ -105,7 +108,7 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
 
         Output format:
         {{
-        "intent": "harvesting|agroclimatic|dashboard|guide|general",
+        "intent": "harvesting|agroclimatic|dashboard|manager_profile|guide|general",
         "language": "detected language",
         "query_type": "string or null",
         "filters": {{
@@ -124,8 +127,11 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         User: {user_input}
         """
     print("\n🧠 [MANAGER INTENT AGENT] Prompt length:", len(prompt))
+    print("🧠 [MANAGER INTENT AGENT] Prompt bytes:", len(prompt.encode("utf-8")))
     start = time.perf_counter()
     res_text = await call_llm(prompt)
+    print("🧠 [MANAGER INTENT AGENT] Response chars:", len(res_text))
+    print("🧠 [MANAGER INTENT AGENT] Response bytes:", len(res_text.encode("utf-8")))
     print(f"⏱ [MANAGER INTENT AGENT] LLM time: {time.perf_counter() - start:.3f}s")
     parsed = extract_json(res_text)
 
@@ -149,6 +155,89 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         "plot_id": state.get("context", {}).get("plot_id"),
     }
     state["conversation_state"] = {"intent": intent, "entities": state["entities"]}
+    return state
+
+
+def manager_profile_from_contact_api(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize GET /users/contact-details/ JSON into manager_profile cache shape."""
+    contacts = data.get("contacts") or {}
+    if not isinstance(contacts, dict):
+        contacts = {}
+
+    owner_raw = contacts.get("owner") or {}
+    owner = None
+    if isinstance(owner_raw, dict) and owner_raw:
+        owner = {
+            "id": owner_raw.get("id"),
+            "name": owner_raw.get("name"),
+            "phone": owner_raw.get("phone"),
+        }
+
+    field_officers: List[Dict[str, Any]] = []
+    for fo in contacts.get("field_officers") or []:
+        if not isinstance(fo, dict):
+            continue
+        field_officers.append(
+            {
+                "id": fo.get("id"),
+                "name": fo.get("name"),
+                "farmers_count": fo.get("farmers_count"),
+                "address": fo.get("address"),
+                "phone": fo.get("phone") or "",
+            }
+        )
+
+    farmers: List[Dict[str, Any]] = []
+    for f in contacts.get("farmers") or []:
+        if not isinstance(f, dict):
+            continue
+        farmers.append(
+            {
+                "id": f.get("id"),
+                "name": f.get("name"),
+                "phone": f.get("phone"),
+                "address": f.get("address"),
+                "field_officer": f.get("field_officer"),
+            }
+        )
+
+    summary_raw = data.get("summary") or {}
+    if not isinstance(summary_raw, dict):
+        summary_raw = {}
+    summary = {
+        "total_field_officers": summary_raw.get("total_field_officers", 0),
+        "total_farmers": summary_raw.get("total_farmers", 0),
+    }
+
+    return {
+        "user_role": data.get("user_role"),
+        "user_name": data.get("user_name"),
+        "owner": owner,
+        "field_officers": field_officers,
+        "farmers": farmers,
+        "summary": summary,
+        "field_officers_count": summary.get("total_field_officers", 0),
+    }
+
+
+async def manager_profile_agent(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Use manager contact-details from Redis (populated by POST /initialize-manager)."""
+    ctx = state.get("context") or {}
+    cached = ctx.get("cached_manager_contact")
+
+    print("\n👤 [MANAGER PROFILE AGENT] Started")
+    if cached and isinstance(cached, dict) and not cached.get("error"):
+        state["analysis"] = {"manager_profile": cached}
+        print("✅ [MANAGER PROFILE AGENT] Using cached contact data summary=", cached.get("summary"))
+        return state
+
+    state["analysis"] = {
+        "manager_profile": {
+            "error": "manager_contact_not_initialized",
+            "message": "Call POST /initialize-manager with Bearer token after login, then try again.",
+        }
+    }
+    print("❌ [MANAGER PROFILE AGENT] No cached manager contact data in context")
     return state
 
 # ================= HARVESTING PLANNER AGENT (FINAL CLEAN) =================
@@ -532,6 +621,7 @@ async def response_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     print("   user_input=", user_input)
     analysis_json = json.dumps(analysis, ensure_ascii=False)
     print("   analysis chars=", len(analysis_json))
+    print("   analysis bytes=", len(analysis_json.encode("utf-8")))
 
     prompt = f"""
         You are CropEye Manager Assistant.
@@ -556,8 +646,11 @@ async def response_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         Analysis: {json.dumps(analysis, ensure_ascii=False)}
         """
     print("\n🧠 [MANAGER RESPONSE AGENT] Prompt length:", len(prompt))
+    print("🧠 [MANAGER RESPONSE AGENT] Prompt bytes:", len(prompt.encode("utf-8")))
     start = time.perf_counter()
     res_text = await call_llm(prompt)
+    print("🧠 [MANAGER RESPONSE AGENT] Response chars:", len(res_text))
+    print("🧠 [MANAGER RESPONSE AGENT] Response bytes:", len(res_text.encode("utf-8")))
     print(f"⏱ [MANAGER RESPONSE AGENT] LLM time: {time.perf_counter() - start:.3f}s")
     parsed = extract_json(res_text)
 
