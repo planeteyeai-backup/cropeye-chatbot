@@ -3,7 +3,7 @@
 import json
 import base64
 import asyncio
-from typing import Optional
+from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 from datetime import datetime, timedelta
 from langchain_core.messages import HumanMessage
@@ -11,14 +11,12 @@ from fastapi import FastAPI, Header, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 import time
-# from app.config import llm
-
 from app.utils.timer import Timer
 from app.graph.graph import build_graph   
 from app.services.api_service import get_api_service
 from app.services.farm_context_service import get_farm_context
 from app.memory.redis_manager import redis_manager
-from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang, )
+from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang, clean_text_for_tts  )
 import logging
 
 from app.field_officer.graph import field_officer_graph
@@ -374,8 +372,9 @@ async def voice_chat(request: VoiceChatRequest):
 
     user_message = (request.message or "").strip()
 
+    detected_lang = None
     if not user_message and request.audio_base64:
-        transcribed, _ = transcribe_audio_base64(
+        transcribed, detected_lang = transcribe_audio_base64(
             request.audio_base64, request.content_type
         )
         user_message = (transcribed or "").strip()
@@ -386,7 +385,7 @@ async def voice_chat(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -460,7 +459,7 @@ async def voice_chat(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -474,13 +473,15 @@ async def voice_chat(request: VoiceChatRequest):
 
     final_response = result.get("final_response") or ""
     user_language = result.get("user_language")
-    tts_lang = get_tts_lang(user_language)
+    # tts_lang = get_tts_lang(user_language)
+    tts_lang = get_tts_lang(detected_lang or user_language)
 
-    speak_text = final_response
+    # speak_text = final_response
+    speak_text = clean_text_for_tts(final_response)
     audio_base64_out = None
 
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     return {
@@ -612,11 +613,12 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
     user_id = request.user_id
     plot_id = str(request.plot_id) if request.plot_id is not None else None
     include_audio = request.include_audio is not False
+    detected_lang = None
 
     user_message = (request.message or "").strip()
 
     if not user_message and request.audio_base64:
-        transcribed, _ = transcribe_audio_base64(
+        transcribed, detected_lang = transcribe_audio_base64(
             request.audio_base64, request.content_type
         )
         user_message = (transcribed or "").strip()
@@ -627,7 +629,7 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -680,7 +682,7 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
 
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
         return {
@@ -694,13 +696,15 @@ async def voice_chat_field_officer(request: VoiceChatRequest):
 
     final_response = result.get("final_output") or ""
     user_language = result.get("user_language")
-    tts_lang = get_tts_lang(user_language)
+    # Use Whisper-detected language for better matching of TTS voice.
+    tts_lang = get_tts_lang(detected_lang or user_language)
 
-    speak_text = final_response
+    # speak_text = final_response
+    speak_text = clean_text_for_tts(final_response)
     audio_base64_out = None
 
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     return {
@@ -766,10 +770,11 @@ async def chat_manager(req: ChatRequest):
 async def voice_chat_manager(request: VoiceChatRequest):
     user_id = request.user_id
     include_audio = request.include_audio is not False
+    detected_lang = None
     user_message = (request.message or "").strip()
 
     if not user_message and request.audio_base64:
-        transcribed, _ = transcribe_audio_base64(
+        transcribed, detected_lang = transcribe_audio_base64(
             request.audio_base64, request.content_type
         )
         user_message = (transcribed or "").strip()
@@ -779,7 +784,7 @@ async def voice_chat_manager(request: VoiceChatRequest):
         speak_text = VOICE_ERROR_COULDNT_HEAR
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -820,7 +825,7 @@ async def voice_chat_manager(request: VoiceChatRequest):
         tts_lang = "en"
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -841,11 +846,11 @@ async def voice_chat_manager(request: VoiceChatRequest):
     if "data" not in payload and result.get("analysis"):
         payload["data"] = result.get("analysis")
 
-    tts_lang = get_tts_lang(payload.get("language"))
+    tts_lang = get_tts_lang(detected_lang or payload.get("language"))
     speak_text = payload.get("response", "")
     audio_base64_out = None
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     payload.update(
@@ -910,10 +915,11 @@ async def chat_owner(req: ChatRequest):
 async def voice_chat_owner(request: VoiceChatRequest):
     user_id = request.user_id
     include_audio = request.include_audio is not False
+    detected_lang = None
     user_message = (request.message or "").strip()
 
     if not user_message and request.audio_base64:
-        transcribed, _ = transcribe_audio_base64(
+        transcribed, detected_lang = transcribe_audio_base64(
             request.audio_base64, request.content_type
         )
         user_message = (transcribed or "").strip()
@@ -923,7 +929,7 @@ async def voice_chat_owner(request: VoiceChatRequest):
         speak_text = VOICE_ERROR_COULDNT_HEAR
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -964,7 +970,7 @@ async def voice_chat_owner(request: VoiceChatRequest):
         tts_lang = "en"
         audio_base64_out = None
         if include_audio:
-            audio_bytes = text_to_speech(speak_text, tts_lang)
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
         return {
             "intent": "general",
@@ -985,11 +991,11 @@ async def voice_chat_owner(request: VoiceChatRequest):
     if "data" not in payload and result.get("analysis"):
         payload["data"] = result.get("analysis")
 
-    tts_lang = get_tts_lang(payload.get("language"))
+    tts_lang = get_tts_lang(detected_lang or payload.get("language"))
     speak_text = payload.get("response", "")
     audio_base64_out = None
     if include_audio and speak_text:
-        audio_bytes = text_to_speech(speak_text, tts_lang)
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
         audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
 
     payload.update(

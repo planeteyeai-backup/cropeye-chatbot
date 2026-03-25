@@ -2,8 +2,9 @@
 CropEye VoiceBot: Speech-to-Text (STT) and Text-to-Speech (TTS).
 Treats transcribed text exactly as typed input; no modification of intent or meaning.
 """
-
+import edge_tts
 import base64
+import re
 import io
 import os
 import tempfile
@@ -12,16 +13,37 @@ from gtts import gTTS
 from typing import Optional, Tuple
 from faster_whisper import WhisperModel
 
-USER_LANG_TO_GTTS = {
-    "en": "en",
-    "english": "en",
-    "hi": "hi",
-    "hindi": "hi",
-    "mr": "mr",
-    "marathi": "mr",
-    "kn": "kn",
-    "kannada": "kn",
+def clean_text_for_tts(text: str) -> str:
+    if not text:
+        return text
+    # Replace underscore (162_1 → 162 1)
+    text = text.replace("_", " ")
+    # Add spacing around numbers
+    text = re.sub(r'(\d+)', r' \1 ', text)
+    return text.strip()
+
+# USER_LANG_TO_GTTS = {
+#     "en": "en",
+#     "english": "en",
+#     "hi": "hi",
+#     "hindi": "hi",
+#     "mr": "mr",
+#     "marathi": "mr",
+#     "kn": "kn",
+#     "kannada": "kn",
+# }
+USER_LANG_TO_TTS = {
+    "en": {"voice": "en-IN-NeerjaExpressiveNeural", "fallback_lang": "en"},
+    "english": {"voice": "en-IN-NeerjaExpressiveNeural", "fallback_lang": "en"},
+    "mr": {"voice": "mr-IN-AarohiNeural", "fallback_lang": "mr"},
+    "marathi": {"voice": "mr-IN-AarohiNeural", "fallback_lang": "mr"},
+    "hi": {"voice": "hi-IN-SwaraNeural", "fallback_lang": "hi"},
+    "hindi": {"voice": "hi-IN-SwaraNeural", "fallback_lang": "hi"},
+    "kn": {"voice": "kn-IN-SapnaNeural", "fallback_lang": "kn"},
+    "kannada": {"voice": "kn-IN-SapnaNeural", "fallback_lang": "kn"},
 }
+
+DEFAULT_TTS = USER_LANG_TO_TTS["en"]
 
 def debug(msg: str):
     print(f"[VOICE DEBUG] {msg}")
@@ -30,10 +52,34 @@ def debug(msg: str):
 def get_tts_lang(user_language: Optional[str]) -> str:
     """Resolve gTTS language code from chatbot user_language. Default to English."""
     if not user_language:
-        return "en"
+        # return "en"
+        return DEFAULT_TTS["voice"]
     key = (user_language or "").strip().lower()
-    return USER_LANG_TO_GTTS.get(key, "en")
+    # return USER_LANG_TO_GTTS.get(key, "en")
+    return USER_LANG_TO_TTS.get(key, DEFAULT_TTS)["voice"]
 
+#new
+def _resolve_tts_settings(lang_or_voice: Optional[str]) -> dict:
+    if not lang_or_voice:
+        return DEFAULT_TTS
+
+    candidate = (lang_or_voice or "").strip()
+    if candidate.endswith("Neural"):
+        locale = candidate.split("-")[0].lower()
+        fallback_lang = "en"
+        if locale == "hi":
+            fallback_lang = "hi"
+        elif locale == "mr":
+            fallback_lang = "mr"
+        elif locale == "kn":
+            fallback_lang = "kn"
+
+        return {
+            "voice": candidate,
+            "fallback_lang": fallback_lang,
+        }
+
+    return USER_LANG_TO_TTS.get(candidate.lower(), DEFAULT_TTS)
 
 # -----------------------------
 # FFmpeg audio conversion
@@ -145,28 +191,87 @@ def transcribe_audio_base64(audio_base64: str, content_type: Optional[str] = Non
 # -----------------------------
 # Text → Speech (gTTS)
 # -----------------------------
-def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
+# def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
+#     """
+#     Convert text to speech using gTTS.
+#     Returns audio bytes (MP3) or None on failure.
+#     """
+
+#     debug("TTS started")
+
+#     if not text or not text.strip():
+#         debug("❌ TTS skipped: empty text")
+#         return None
+#     try:
+#         debug(f"Generating speech (lang={lang})")
+#         buf = io.BytesIO()
+#         tts = gTTS(text=text.strip(), lang=lang, slow=False)
+#         tts.write_to_fp(buf)
+
+#         debug("✅ TTS successful")
+#         return buf.getvalue()
+
+#     except Exception:
+#         debug(f"❌ TTS failed: {e}")
+#         return None
+
+# -----------------------------
+# Text → Speech (Edge neural TTS with gTTS fallback)
+# -----------------------------
+async def _text_to_speech_edge(text: str, voice: str) -> Optional[bytes]:
+    communicate = edge_tts.Communicate(text=text.strip(), voice=voice)
+    audio_chunks = []
+
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio":
+            audio_chunks.append(chunk["data"])
+
+    if not audio_chunks:
+        return None
+
+    return b"".join(audio_chunks)
+
+
+def _text_to_speech_gtts(text: str, lang: str) -> Optional[bytes]:
+    buf = io.BytesIO()
+    tts = gTTS(text=text.strip(), lang=lang, slow=False)
+    tts.write_to_fp(buf)
+    return buf.getvalue()
+
+
+async def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
     """
-    Convert text to speech using gTTS.
+    Convert text to speech using a neural Indian voice when available.
     Returns audio bytes (MP3) or None on failure.
     """
 
     debug("TTS started")
 
     if not text or not text.strip():
-        debug("❌ TTS skipped: empty text")
+        debug("TTS skipped: empty text")
         return None
+
+    settings = _resolve_tts_settings(lang)
+    voice = settings["voice"]
+    fallback_lang = settings["fallback_lang"]
+
     try:
-        debug(f"Generating speech (lang={lang})")
-        buf = io.BytesIO()
-        tts = gTTS(text=text.strip(), lang=lang, slow=False)
-        tts.write_to_fp(buf)
+        debug(f"Generating neural speech (voice={voice})")
+        audio_bytes = await _text_to_speech_edge(text, voice)
+        if audio_bytes:
+            debug("Neural TTS successful")
+            return audio_bytes
+        debug("Neural TTS returned empty audio, falling back to gTTS")
+    except Exception as e:
+        debug(f"Neural TTS failed: {e}")
 
-        debug("✅ TTS successful")
-        return buf.getvalue()
-
-    except Exception:
-        debug(f"❌ TTS failed: {e}")
+    try:
+        debug(f"Falling back to gTTS (lang={fallback_lang})")
+        audio_bytes = _text_to_speech_gtts(text, fallback_lang)
+        debug("Fallback gTTS successful")
+        return audio_bytes
+    except Exception as e:
+        debug(f"Fallback gTTS failed: {e}")
         return None
 
 
