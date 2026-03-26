@@ -80,8 +80,8 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         Routing rule:
         - harvesting -> harvest planning and readiness
         - agroclimatic -> weather/soil/brix/yield/organic-carbon/biomass climate analysis
-        - dashboard -> crop data, indices, stress, brix, yield, recovery
-        - manager_profile -> manager's own field-officer/farmer/plot counts and assigned structure
+        - dashboard -> crop data, indices, stress, brix, yield, recovery, total area of farmer, organic carbon, 
+        - manager_profile -> manager's own field-officer/farmer/plot counts and assigned structure, personal_summary, team_overview
         - guide -> app usage/navigation help
         - general -> greeting and other
 
@@ -92,8 +92,12 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         query_type examples:
         - harvesting: ready_fields, harvest_schedule, crop_maturity, priority_fields
         - agroclimatic: weather_impact, agro_risk, irrigation_suggestion, seasonal_insight
-        - dashboard: crop_status_check, biomass_check, yield_info, stress_check, sugar_content_check, indices_check, recovery_rate_check
+        - dashboard: crop_status_check, biomass_check, yield_info, stress_check, sugar_content_check, indices_check, recovery_rate_check, organic_carbon_check, area_check
         - manager_profile: personal_summary, team_overview
+
+        Area mapping rule (important):
+        - If user asks about area / acreage of the plot/farmer,
+          set query_type = area_check.
 
         Language:
         - Detect actual user language name (not restricted to fixed list)
@@ -128,11 +132,11 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         User: {user_input}
         """
     print("\n🧠 [MANAGER INTENT AGENT] Prompt length:", len(prompt))
-    print("🧠 [MANAGER INTENT AGENT] Prompt bytes:", len(prompt.encode("utf-8")))
+    # print("🧠 [MANAGER INTENT AGENT] Prompt bytes:", len(prompt.encode("utf-8")))
     start = time.perf_counter()
     res_text = await call_llm(prompt)
     print("🧠 [MANAGER INTENT AGENT] Response chars:", len(res_text))
-    print("🧠 [MANAGER INTENT AGENT] Response bytes:", len(res_text.encode("utf-8")))
+    # print("🧠 [MANAGER INTENT AGENT] Response bytes:", len(res_text.encode("utf-8")))
     print(f"⏱ [MANAGER INTENT AGENT] LLM time: {time.perf_counter() - start:.3f}s")
     parsed = extract_json(res_text)
 
@@ -144,7 +148,7 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     print("🧭 [MANAGER INTENT AGENT] Parsed intent=", intent)
     print("   language=", language)
     print("   query_type=", query_type)
-    print("   filters keys=", list(filters.keys()) if isinstance(filters, dict) else None)
+    # print("   filters keys=", list(filters.keys()) if isinstance(filters, dict) else None)
 
     state["intent"] = intent
     state["user_language"] = language
@@ -708,7 +712,7 @@ async def dashboard_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     Same dashboard query_types as field officer, but data sources:
     1) context.cached_data (per-plot Redis from initialize-manager)
     2) mgr_agro_stats:{user_id} for this field_officer_id + plot_id
-    3) Live API via get_api_service(auth_token) when cache missing
+    No direct API calls are used here; cache-only mode.
     """
     entities = state.get("entities", {})
     dashboard_type = entities.get("query_type")
@@ -717,8 +721,6 @@ async def dashboard_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     user_id = ctx.get("user_id")
     field_officer_id = ctx.get("field_officer_id")
     cached = ctx.get("cached_data") or {}
-    auth_token = ctx.get("auth_token")
-    api = get_api_service(auth_token)
 
     analysis: Dict[str, Any] = {"dashboard": {}}
 
@@ -728,44 +730,39 @@ async def dashboard_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         }
         return state
 
-    async def agro_for_plot() -> Dict[str, Any]:
+    def agro_for_plot() -> Dict[str, Any]:
         got = get_cached_agro_for_manager_plot(
             user_id, field_officer_id, str(plot_id), cached
         )
         if isinstance(got, dict) and got:
             return got
-        out = await api.get_agro_stats(str(plot_id))
-        return out if isinstance(out, dict) else {}
+        return {}
 
     if dashboard_type == "stress_check":
         stress = cached.get("stress")
-        if not isinstance(stress, dict) or not stress:
-            stress = await api.get_stress_events(str(plot_id))
         data: Dict[str, Any] = {"stress": stress if isinstance(stress, dict) else {}}
 
+    elif dashboard_type == "area_check":
+        data = {"agro": agro_for_plot()}
+
+    elif dashboard_type == "organic_carbon_check":
+        data = {"agro": agro_for_plot()}
+
     elif dashboard_type == "sugar_content_check":
-        data = {"agro": await agro_for_plot()}
+        data = {"agro": agro_for_plot()}
 
     elif dashboard_type == "yield_info":
-        data = {"agro": await agro_for_plot()}
+        data = {"agro": agro_for_plot()}
 
     elif dashboard_type == "biomass_check":
-        data = {"agro": await agro_for_plot()}
+        data = {"agro": agro_for_plot()}
 
     elif dashboard_type == "crop_status_check":
-        agro = await agro_for_plot()
-        harvest = cached.get("harvest")
-        if not isinstance(harvest, dict) or not harvest:
-            harvest = await api.get_harvest_status(str(plot_id))
-        data = {
-            "agro": agro,
-            "harvest": harvest if isinstance(harvest, dict) else {},
-        }
+        agro = agro_for_plot()
+        data = {"agro": agro}
 
     elif dashboard_type == "indices_check":
         raw_indices = cached.get("indices")
-        if not isinstance(raw_indices, list) or not raw_indices:
-            raw_indices = await api.get_field_indices(str(plot_id))
         if isinstance(raw_indices, dict) and raw_indices.get("error"):
             raw_indices = []
         elif not isinstance(raw_indices, list):
@@ -773,21 +770,46 @@ async def dashboard_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         data = {"indices": raw_indices}
 
     elif dashboard_type == "recovery_rate_check":
-        data = {"agro": await agro_for_plot()}
+        data = {"agro": agro_for_plot()}
 
     else:
         data = {}
 
     if not data:
-        state["analysis"] = {"error": "Dashboard data not available"}
+        state["analysis"] = {
+            "error": "Dashboard data not available in cache. Run POST /initialize-manager first."
+        }
+        return state
+
+    # Cache-only validation by query type
+    missing: List[str] = []
+    if dashboard_type in {"area_check", "organic_carbon_check", "sugar_content_check", "yield_info", "biomass_check", "recovery_rate_check"}:
+        if not isinstance(data.get("agro"), dict) or not data.get("agro"):
+            missing.append("agro")
+    elif dashboard_type == "crop_status_check":
+        if not isinstance(data.get("agro"), dict) or not data.get("agro"):
+            missing.append("agro")
+    elif dashboard_type == "stress_check":
+        if not isinstance(data.get("stress"), dict) or not data.get("stress"):
+            missing.append("stress")
+    elif dashboard_type == "indices_check":
+        if not isinstance(data.get("indices"), list) or not data.get("indices"):
+            missing.append("indices")
+
+    if missing:
+        state["analysis"] = {
+            "error": "Dashboard cache is missing required sections.",
+            "missing_sections": missing,
+            "plot_id": plot_id,
+            "hint": "Run POST /initialize-manager to refresh manager cache.",
+        }
         return state
 
     if dashboard_type == "crop_status_check":
-        harvest = data.get("harvest", {})
         agro = data.get("agro", {})
-        summary = harvest.get("harvest_summary", {})
+        status_val = agro.get("Sugarcane_Status")
         analysis["dashboard"]["crop"] = {
-            "status": summary.get("harvest_status"),
+            "status": status_val,
             "days_to_harvest": agro.get("days_to_harvest"),
             "growth_stage": agro.get("current_growth_stage"),
             "plantation_type": agro.get("plantation_type"),
@@ -826,6 +848,22 @@ async def dashboard_agent(state: Dict[str, Any]) -> Dict[str, Any]:
             "mean": brix.get("mean"),
             "min": brix.get("min"),
             "max": brix.get("max"),
+        }
+
+    elif dashboard_type == "area_check":
+        agro = data.get("agro", {})
+        analysis["dashboard"]["area"] = {
+            "plot_area_acres": agro.get("area_acres"),
+            "soil_area_acres": (agro.get("soil") or {}).get("area_acres"),
+        }
+
+    elif dashboard_type == "organic_carbon_check":
+        agro = data.get("agro", {})
+        soil = agro.get("soil", {}) if isinstance(agro, dict) else {}
+        analysis["dashboard"]["soil"] = {
+            "organic_carbon_stock": soil.get("organic_carbon_stock"),
+            "phh2o": soil.get("phh2o"),
+            "area_acres": soil.get("area_acres"),
         }
 
     elif dashboard_type == "indices_check":
@@ -871,8 +909,13 @@ async def response_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     print("   language=", language)
     print("   user_input=", user_input)
     analysis_json = json.dumps(analysis, ensure_ascii=False)
-    print("   analysis chars=", len(analysis_json))
-    print("   analysis bytes=", len(analysis_json.encode("utf-8")))
+    # print("   analysis chars=", len(analysis_json))
+    # print("   analysis bytes=", len(analysis_json.encode("utf-8")))
+    # print("   analysis top-level keys=", list(analysis.keys()) if isinstance(analysis, dict) else type(analysis).__name__)
+    # Keep log readable for large payloads.
+    preview_limit = 8000
+    analysis_preview = analysis_json if len(analysis_json) <= preview_limit else analysis_json[:preview_limit] + " ... [truncated]"
+    print("\n📦 Data goes to LLM:\n", analysis_preview)
 
     prompt = f"""
         You are CropEye Manager Assistant.
@@ -894,14 +937,14 @@ async def response_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         }}
 
         User question: {user_input}
-        Analysis: {json.dumps(analysis, ensure_ascii=False)}
+        Analysis: {analysis_json}
         """
-    print("\n🧠 [MANAGER RESPONSE AGENT] Prompt length:", len(prompt))
-    print("🧠 [MANAGER RESPONSE AGENT] Prompt bytes:", len(prompt.encode("utf-8")))
+    print("\n🧠RESPONSE Prompt length:", len(prompt))
+    # print("🧠 [MANAGER RESPONSE AGENT] Prompt bytes:", len(prompt.encode("utf-8")))
     start = time.perf_counter()
     res_text = await call_llm(prompt)
-    print("🧠 [MANAGER RESPONSE AGENT] Response chars:", len(res_text))
-    print("🧠 [MANAGER RESPONSE AGENT] Response bytes:", len(res_text.encode("utf-8")))
+    # print("🧠 [MANAGER RESPONSE AGENT] Response chars:", len(res_text))
+    # print("🧠 [MANAGER RESPONSE AGENT] Response bytes:", len(res_text.encode("utf-8")))
     print(f"⏱ [MANAGER RESPONSE AGENT] LLM time: {time.perf_counter() - start:.3f}s")
     parsed = extract_json(res_text)
 

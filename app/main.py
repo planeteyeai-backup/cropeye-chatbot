@@ -362,12 +362,24 @@ async def initialize_manager(
         }
     profile = redis_manager.get_manager_contact_cache(user_id) or {}
     field_officers = profile.get("field_officers") or []
+    # Keep manager cached FO agroStats aligned with the same `end_date` you
+    # typically test in Swagger for field-officer agroStats.
+    # If today is 2026-03-26, this uses 2026-03-25.
+    fo_end_date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
     logger.info(
         "[initialize-manager] contact OK user_id=%s field_officers_count=%s",
         user_id,
         len(field_officers),
     )
-    agro_stats = await _parallel_field_officer_agro_stats(auth_token, field_officers)
+    logger.info(
+        "[initialize-manager] field-officer agroStats using end_date=%s",
+        fo_end_date,
+    )
+    agro_stats = await _parallel_field_officer_agro_stats(
+        auth_token,
+        field_officers,
+        end_date=fo_end_date,
+    )
     _mgr_agro_key = f"mgr_agro_stats:{user_id}"
     redis_manager.set(_mgr_agro_key, agro_stats, ttl=86400)
     logger.info(
@@ -386,6 +398,7 @@ async def initialize_manager(
             "status": "partial",
             "message": err,
             "user_id": user_id,
+            "manager_contact": profile,
             "field_officers": field_officers,
             "agro_stats": agro_stats,
         }
@@ -393,6 +406,7 @@ async def initialize_manager(
         "status": "ready",
         "message": "Manager workspace initialized successfully",
         "user_id": user_id,
+        "manager_contact": profile,
         "field_officers": field_officers,
         "agro_stats": agro_stats,
     }
@@ -499,6 +513,7 @@ def _filter_manager_agro_payload(raw_payload: Any) -> Dict[str, Dict[str, Any]]:
 async def _parallel_field_officer_agro_stats(
     auth_token: str,
     field_officers: List[Dict[str, Any]],
+    end_date: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """GET /field-officers/{id}/agroStats for each distinct field officer id; failures omitted."""
     seen: set = set()
@@ -524,7 +539,13 @@ async def _parallel_field_officer_agro_stats(
     )
     api = get_api_service(auth_token)
     results = await asyncio.gather(
-        *[api.get_field_officer_agro_stats(fo_id) for fo_id in fo_ids],
+        *[
+            api.get_field_officer_agro_stats(
+                fo_id,
+                end_date=end_date,
+            )
+            for fo_id in fo_ids
+        ],
         return_exceptions=True,
     )
     out: List[Dict[str, Any]] = []
