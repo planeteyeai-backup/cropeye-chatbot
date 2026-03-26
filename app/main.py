@@ -24,7 +24,11 @@ import logging
 
 from app.field_officer.graph import field_officer_graph
 from app.manager.graph import manager_graph
-from app.manager.agents import manager_profile_from_contact_api
+from app.manager.agents import (
+    manager_profile_from_contact_api,
+    manager_has_usable_plot_dashboard_data,
+    resolve_manager_plot_cache,
+)
 from app.owner.graph import owner_graph
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi import Security
@@ -74,11 +78,7 @@ class InitializeManagerRequest(BaseModel):
 
 class ManagerChatRequest(BaseModel):
     message: str
-    field_officer_id: int
     plot_id: str
-    farmer_id: Optional[int] = None
-    # optional (for backward compatibility); otherwise we decode it from JWT
-    user_id: Optional[int] = None
 
 def _extract_user_id_from_token(token: str) -> Optional[int]:
     """
@@ -1257,46 +1257,19 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
         auth_token = credentials.credentials if credentials else None
         if not auth_token:
             raise HTTPException(status_code=401, detail="Missing Authorization header")
-        user_id = req.user_id or _extract_user_id_from_token(auth_token)
+        user_id = _extract_user_id_from_token(auth_token)
         if not user_id:
             raise HTTPException(status_code=400, detail="user_id missing and could not be decoded from token")
 
         plot_id = str(req.plot_id)
-        field_officer_id = req.field_officer_id
-        farmer_id = req.farmer_id
+        field_officer_id = None
+        farmer_id = None
 
         gate = _manager_cache_gate_response(user_id)
         if gate:
             return gate
 
-        allowed_plots = redis_manager.get(f"mgr_allowed_plots:{user_id}:{field_officer_id}")
-        if not allowed_plots:
-            return {
-                "intent": "general",
-                "language": "english",
-                "response": "Manager plots for this field-officer are not cached. Call POST /initialize-manager again with your Bearer token.",
-                "data": {"error": "manager_plots_not_cached_for_field_officer"},
-            }
-        allowed_plot_set = {str(pid) for pid in (allowed_plots or [])}
-        if plot_id not in allowed_plot_set:
-            return {
-                "intent": "general",
-                "language": "english",
-                "response": "Selected plot does not belong to the chosen field-officer. Please select a valid combination.",
-                "data": {"error": "plot_field_officer_mismatch"},
-            }
-
-        if farmer_id is not None:
-            allowed_farmer_plots = redis_manager.get(f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}")
-            if allowed_farmer_plots and plot_id not in {str(pid) for pid in allowed_farmer_plots}:
-                return {
-                    "intent": "general",
-                    "language": "english",
-                    "response": "Selected plot does not belong to the chosen farmer. Please select a valid combination.",
-                    "data": {"error": "plot_farmer_mismatch"},
-                }
-
-        thread_id = f"mgr_{user_id}_{field_officer_id}_{plot_id}"
+        thread_id = f"mgr_{user_id}_{plot_id}"
         config = {"configurable": {"thread_id": thread_id}}
 
         snapshot = mgr_graph.get_state(config)
@@ -1310,14 +1283,52 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
         previous_context = previous_values.get("context", {})
         auth_token = auth_token or previous_context.get("auth_token")
         cached_profile = redis_manager.get_manager_contact_cache(user_id)
-        plot_cached = redis_manager.get_plot_cached_data(plot_id)
-        if not plot_cached or not any(plot_cached.get(k) for k in ("agro", "harvest", "stress", "indices")):
+        plot_cached = redis_manager.get_plot_cached_data(plot_id) or {}
+
+        # Resolve selected plot_id from manager cached agro (even when field_officer_id
+        # is not provided in request body).
+        resolved_fo_id, matched_agro = resolve_manager_plot_cache(
+            user_id=user_id,
+            plot_id=plot_id,
+            field_officer_id=field_officer_id,
+            cached_data=plot_cached,
+        )
+        if field_officer_id is None:
+            field_officer_id = resolved_fo_id
+        if isinstance(matched_agro, dict) and matched_agro:
+            plot_cached["agro"] = matched_agro
+        if not manager_has_usable_plot_dashboard_data(
+            user_id, field_officer_id, plot_id, plot_cached
+        ):
             return {
                 "intent": "general",
                 "language": "english",
-                "response": "Plot dashboard data not cached. Call POST /initialize-manager again with your Bearer token.",
-                "data": {"error": "plot_data_not_cached"},
+                "response": "Plot data not found in manager cache for selected plot_id. Run POST /initialize-manager and retry.",
+                "data": {"error": "plot_data_not_cached_for_plot_id", "plot_id": plot_id},
             }
+
+        # Keep validation checks when optional ids are provided.
+        if field_officer_id is not None:
+            allowed_plots = redis_manager.get(f"mgr_allowed_plots:{user_id}:{field_officer_id}")
+            if allowed_plots:
+                allowed_plot_set = {str(pid) for pid in (allowed_plots or [])}
+                if plot_id not in allowed_plot_set:
+                    return {
+                        "intent": "general",
+                        "language": "english",
+                        "response": "Selected plot does not belong to the chosen field-officer. Please select a valid combination.",
+                        "data": {"error": "plot_field_officer_mismatch"},
+                    }
+
+        if farmer_id is not None:
+            allowed_farmer_plots = redis_manager.get(f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}")
+            if allowed_farmer_plots and plot_id not in {str(pid) for pid in allowed_farmer_plots}:
+                return {
+                    "intent": "general",
+                    "language": "english",
+                    "response": "Selected plot does not belong to the chosen farmer. Please select a valid combination.",
+                    "data": {"error": "plot_farmer_mismatch"},
+                }
 
         state = {
             "input": req.message,

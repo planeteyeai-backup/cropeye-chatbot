@@ -7,13 +7,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.messages import AIMessage
 
+from app.domain.dashboard.indices import FieldIndices
 from app.field_officer.agents import (
     call_llm,
     extract_json,
-    dashboard_agent as fo_dashboard_agent,
     guide_agent as fo_guide_agent,
     general_agent as fo_general_agent,
 )
+from app.memory.redis_manager import redis_manager
 from app.services.api_service import get_api_service, EVENTS_API_URL
     
 
@@ -596,8 +597,258 @@ async def agroclimatic_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     return state
 
 
+def _lookup_plot_in_agro_map(agro_by_plot: Any, plot_id: str) -> Optional[Dict[str, Any]]:
+    """Match plot_id to events-style keys (e.g. 123_12); tolerate quoted keys."""
+    if not isinstance(agro_by_plot, dict) or plot_id is None:
+        return None
+    pid = str(plot_id).strip()
+    if pid in agro_by_plot:
+        v = agro_by_plot[pid]
+        return v if isinstance(v, dict) else None
+    for k, v in agro_by_plot.items():
+        if str(k).replace('"', "").strip() == pid:
+            return v if isinstance(v, dict) else None
+    return None
+
+
+def get_cached_agro_for_manager_plot(
+    user_id: Any,
+    field_officer_id: Any,
+    plot_id: Optional[str],
+    cached_data: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Prefer per-plot Redis slice (initialize-manager dashboard path), else
+    combined FO agro from mgr_agro_stats:{user_id} (field-officer /agroStats).
+    """
+    if not plot_id:
+        return None
+    cached_data = cached_data or {}
+    direct = cached_data.get("agro")
+    if isinstance(direct, dict) and direct:
+        return direct
+
+    raw = redis_manager.get(f"mgr_agro_stats:{user_id}")
+    if not isinstance(raw, list):
+        return None
+    fo_key = str(field_officer_id).strip() if field_officer_id is not None else ""
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        rid = row.get("field_officer_id")
+        if rid is None:
+            continue
+        if fo_key and str(rid).strip() != fo_key:
+            continue
+        agro_map = row.get("agro_stats")
+        found = _lookup_plot_in_agro_map(agro_map, str(plot_id))
+        if found:
+            return found
+    return None
+
+
+def resolve_manager_plot_cache(
+    user_id: Any,
+    plot_id: Optional[str],
+    field_officer_id: Any = None,
+    cached_data: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Any], Optional[Dict[str, Any]]]:
+    """
+    Resolve manager cached agro for a requested plot_id.
+    Returns (resolved_field_officer_id, agro_for_plot_or_none).
+    """
+    if not plot_id:
+        return field_officer_id, None
+
+    cached_data = cached_data or {}
+    direct = cached_data.get("agro")
+    if isinstance(direct, dict) and direct:
+        return field_officer_id, direct
+
+    raw = redis_manager.get(f"mgr_agro_stats:{user_id}")
+    if not isinstance(raw, list):
+        return field_officer_id, None
+
+    fo_key = str(field_officer_id).strip() if field_officer_id is not None else ""
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        rid = row.get("field_officer_id")
+        if rid is None:
+            continue
+        if fo_key and str(rid).strip() != fo_key:
+            continue
+        agro_map = row.get("agro_stats")
+        found = _lookup_plot_in_agro_map(agro_map, str(plot_id))
+        if found:
+            return rid, found
+
+    return field_officer_id, None
+
+
+def manager_has_usable_plot_dashboard_data(
+    user_id: Any,
+    field_officer_id: Any,
+    plot_id: Optional[str],
+    plot_cached: Optional[Dict[str, Any]],
+) -> bool:
+    """True if manager dashboard can answer from cache and/or live API fallbacks."""
+    if not plot_id:
+        return False
+    pc = plot_cached or {}
+    if any(pc.get(k) for k in ("agro", "harvest", "stress", "indices")):
+        return True
+    return get_cached_agro_for_manager_plot(
+        user_id, field_officer_id, str(plot_id), pc
+    ) is not None
+
+
 async def dashboard_agent(state: Dict[str, Any]) -> Dict[str, Any]:
-    return await fo_dashboard_agent(state)
+    """
+    Same dashboard query_types as field officer, but data sources:
+    1) context.cached_data (per-plot Redis from initialize-manager)
+    2) mgr_agro_stats:{user_id} for this field_officer_id + plot_id
+    3) Live API via get_api_service(auth_token) when cache missing
+    """
+    entities = state.get("entities", {})
+    dashboard_type = entities.get("query_type")
+    ctx = state.get("context") or {}
+    plot_id = ctx.get("plot_id")
+    user_id = ctx.get("user_id")
+    field_officer_id = ctx.get("field_officer_id")
+    cached = ctx.get("cached_data") or {}
+    auth_token = ctx.get("auth_token")
+    api = get_api_service(auth_token)
+
+    analysis: Dict[str, Any] = {"dashboard": {}}
+
+    if not plot_id:
+        state["analysis"] = {
+            "error": "plot_id is required. Pass plot_id with the manager chat request."
+        }
+        return state
+
+    async def agro_for_plot() -> Dict[str, Any]:
+        got = get_cached_agro_for_manager_plot(
+            user_id, field_officer_id, str(plot_id), cached
+        )
+        if isinstance(got, dict) and got:
+            return got
+        out = await api.get_agro_stats(str(plot_id))
+        return out if isinstance(out, dict) else {}
+
+    if dashboard_type == "stress_check":
+        stress = cached.get("stress")
+        if not isinstance(stress, dict) or not stress:
+            stress = await api.get_stress_events(str(plot_id))
+        data: Dict[str, Any] = {"stress": stress if isinstance(stress, dict) else {}}
+
+    elif dashboard_type == "sugar_content_check":
+        data = {"agro": await agro_for_plot()}
+
+    elif dashboard_type == "yield_info":
+        data = {"agro": await agro_for_plot()}
+
+    elif dashboard_type == "biomass_check":
+        data = {"agro": await agro_for_plot()}
+
+    elif dashboard_type == "crop_status_check":
+        agro = await agro_for_plot()
+        harvest = cached.get("harvest")
+        if not isinstance(harvest, dict) or not harvest:
+            harvest = await api.get_harvest_status(str(plot_id))
+        data = {
+            "agro": agro,
+            "harvest": harvest if isinstance(harvest, dict) else {},
+        }
+
+    elif dashboard_type == "indices_check":
+        raw_indices = cached.get("indices")
+        if not isinstance(raw_indices, list) or not raw_indices:
+            raw_indices = await api.get_field_indices(str(plot_id))
+        if isinstance(raw_indices, dict) and raw_indices.get("error"):
+            raw_indices = []
+        elif not isinstance(raw_indices, list):
+            raw_indices = []
+        data = {"indices": raw_indices}
+
+    elif dashboard_type == "recovery_rate_check":
+        data = {"agro": await agro_for_plot()}
+
+    else:
+        data = {}
+
+    if not data:
+        state["analysis"] = {"error": "Dashboard data not available"}
+        return state
+
+    if dashboard_type == "crop_status_check":
+        harvest = data.get("harvest", {})
+        agro = data.get("agro", {})
+        summary = harvest.get("harvest_summary", {})
+        analysis["dashboard"]["crop"] = {
+            "status": summary.get("harvest_status"),
+            "days_to_harvest": agro.get("days_to_harvest"),
+            "growth_stage": agro.get("current_growth_stage"),
+            "plantation_type": agro.get("plantation_type"),
+        }
+
+    elif dashboard_type == "biomass_check":
+        agro = data.get("agro", {})
+        biomass = agro.get("biomass", {})
+        analysis["dashboard"]["biomass"] = {
+            "mean": biomass.get("mean"),
+            "min": biomass.get("min"),
+            "max": biomass.get("max"),
+        }
+
+    elif dashboard_type == "yield_info":
+        agro = data.get("agro", {})
+        yield_data = agro.get("brix_sugar", {}).get("sugar_yield", {})
+        analysis["dashboard"]["yield"] = {
+            "mean": yield_data.get("mean"),
+            "min": yield_data.get("min"),
+            "max": yield_data.get("max"),
+        }
+
+    elif dashboard_type == "stress_check":
+        stress_data = data.get("stress", {})
+        analysis["dashboard"]["stress"] = {
+            "stress_events": stress_data.get("total_events"),
+            "index_type": stress_data.get("index_type"),
+            "threshold": stress_data.get("threshold_used"),
+        }
+
+    elif dashboard_type == "sugar_content_check":
+        agro = data.get("agro", {})
+        brix = agro.get("brix_sugar", {}).get("brix", {})
+        analysis["dashboard"]["sugar_content"] = {
+            "mean": brix.get("mean"),
+            "min": brix.get("min"),
+            "max": brix.get("max"),
+        }
+
+    elif dashboard_type == "indices_check":
+        raw = data.get("indices", [])
+        raw = raw if isinstance(raw, list) else []
+        indices_logic = FieldIndices()
+        result = await indices_logic.fetch(
+            {"indices": raw},
+            period=entities.get("time_period", "weekly"),
+        )
+        analysis["dashboard"]["indices"] = result
+
+    elif dashboard_type == "recovery_rate_check":
+        agro = data.get("agro", {})
+        recovery = agro.get("brix_sugar", {}).get("recovery", {})
+        analysis["dashboard"]["recovery_rate"] = {
+            "mean": recovery.get("mean"),
+            "min": recovery.get("min"),
+            "max": recovery.get("max"),
+        }
+
+    state["analysis"] = analysis
+    return state
 
 
 async def guide_agent(state: Dict[str, Any]) -> Dict[str, Any]:
