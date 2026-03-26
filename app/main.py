@@ -428,6 +428,74 @@ def _alias_from_name(name: Optional[str]) -> Optional[str]:
     return parts[0].lower()
 
 
+def _filter_manager_agro_plot(plot_id: Any, raw: Any) -> Optional[Dict[str, Any]]:
+    """
+    Keep only dashboard-required fields for manager cache.
+    """
+    if not isinstance(raw, dict):
+        return None
+    out: Dict[str, Any] = {
+        "plot_id": str(plot_id),
+        "soil": {
+            "organic_carbon_stock": ((raw.get("soil") or {}).get("organic_carbon_stock")),
+            "phh2o": ((raw.get("soil") or {}).get("phh2o")),
+            "area_acres": ((raw.get("soil") or {}).get("area_acres")),
+        },
+        "brix_sugar": {
+            "brix": {
+                "mean": (((raw.get("brix_sugar") or {}).get("brix") or {}).get("mean")),
+                "min": (((raw.get("brix_sugar") or {}).get("brix") or {}).get("min")),
+                "max": (((raw.get("brix_sugar") or {}).get("brix") or {}).get("max")),
+                "median": (((raw.get("brix_sugar") or {}).get("brix") or {}).get("median")),
+                "stdDev": (((raw.get("brix_sugar") or {}).get("brix") or {}).get("stdDev")),
+            },
+            "recovery": {
+                "mean": (((raw.get("brix_sugar") or {}).get("recovery") or {}).get("mean")),
+                "min": (((raw.get("brix_sugar") or {}).get("recovery") or {}).get("min")),
+                "max": (((raw.get("brix_sugar") or {}).get("recovery") or {}).get("max")),
+                "median": (((raw.get("brix_sugar") or {}).get("recovery") or {}).get("median")),
+                "stdDev": (((raw.get("brix_sugar") or {}).get("recovery") or {}).get("stdDev")),
+            },
+            "sugar_yield": {
+                "mean": (((raw.get("brix_sugar") or {}).get("sugar_yield") or {}).get("mean")),
+                "min": (((raw.get("brix_sugar") or {}).get("sugar_yield") or {}).get("min")),
+                "max": (((raw.get("brix_sugar") or {}).get("sugar_yield") or {}).get("max")),
+                "median": (((raw.get("brix_sugar") or {}).get("sugar_yield") or {}).get("median")),
+                "stdDev": (((raw.get("brix_sugar") or {}).get("sugar_yield") or {}).get("stdDev")),
+            },
+        },
+        "biomass": {
+            "mean": ((raw.get("biomass") or {}).get("mean")),
+            "min": ((raw.get("biomass") or {}).get("min")),
+            "max": ((raw.get("biomass") or {}).get("max")),
+            "total": ((raw.get("biomass") or {}).get("total")),
+        },
+        "Sugarcane_Status": raw.get("Sugarcane_Status"),
+        "area_acres": raw.get("area_acres"),
+        "distance_km": raw.get("distance_km"),
+        "days_to_harvest": raw.get("days_to_harvest"),
+        "current_growth_stage": raw.get("current_growth_stage"),
+        "plantation_date": raw.get("plantation_date"),
+        "plantation_type": raw.get("plantation_type"),
+    }
+    return out
+
+
+def _filter_manager_agro_payload(raw_payload: Any) -> Dict[str, Dict[str, Any]]:
+    """
+    Transform FO agro payload map to a reduced map keyed by plot_id.
+    """
+    if not isinstance(raw_payload, dict):
+        return {}
+    reduced: Dict[str, Dict[str, Any]] = {}
+    for plot_key, raw_plot in raw_payload.items():
+        key = str(plot_key).replace('"', "").strip()
+        filtered = _filter_manager_agro_plot(key, raw_plot)
+        if filtered:
+            reduced[key] = filtered
+    return reduced
+
+
 async def _parallel_field_officer_agro_stats(
     auth_token: str,
     field_officers: List[Dict[str, Any]],
@@ -469,7 +537,14 @@ async def _parallel_field_officer_agro_stats(
             )
             continue
         if res is not None:
-            out.append({"field_officer_id": fo_id, "agro_stats": res})
+            reduced = _filter_manager_agro_payload(res)
+            logger.info(
+                "[initialize-manager] field-officer agroStats: reduced payload fo_id=%s raw_plots=%s reduced_plots=%s",
+                fo_id,
+                len(res) if isinstance(res, dict) else 0,
+                len(reduced),
+            )
+            out.append({"field_officer_id": fo_id, "agro_stats": reduced})
     failed = len(fo_ids) - len(out)
     logger.info(
         "[initialize-manager] field-officer agroStats: done ok=%s failed_or_empty=%s total_calls=%s",
