@@ -2,6 +2,7 @@
 
 import httpx
 import os
+import time
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
@@ -16,6 +17,17 @@ PLOT_API_URL = os.getenv("PLOT_API_URL", "https://admin-cropeye.up.railway.app")
 EVENTS_API_URL = os.getenv("EVENTS_API_URL", "https://events-cropeye.up.railway.app")
 FIELD_API_URL = os.getenv("FIELD_API_URL", "https://sef-cropeye.up.railway.app")
 WEATHER_API_URL = os.getenv("WEATHER_API_URL", "https://weather-cropeye.up.railway.app")
+# FO-scoped agro can return a large JSON; default client timeout is 30s and can ReadTimeout first.
+FIELD_OFFICER_AGROSTATS_READ_TIMEOUT = float(
+    os.getenv("FIELD_OFFICER_AGROSTATS_READ_TIMEOUT", "120")
+)
+# Swagger often calls events without Bearer; set to 0 if your events API is public reads and auth slows or breaks.
+_FIELD_OFFICER_AGRO_AUTH_ENV = os.getenv("FIELD_OFFICER_AGROSTATS_SEND_AUTH", "1").strip().lower()
+FIELD_OFFICER_AGROSTATS_SEND_AUTH = _FIELD_OFFICER_AGRO_AUTH_ENV in (
+    "1",
+    "true",
+    "yes",
+)
 
 class APIService:
     
@@ -108,6 +120,97 @@ class APIService:
                 "error": f"Failed to fetch manager contact details: {type(e).__name__}",
                 "exception_type": type(e).__name__,
             }
+
+    async def get_field_officer_agro_stats(
+        self,
+        field_officer_id: Any,
+        end_date: Optional[str] = None,
+    ) -> Optional[Any]:
+        """
+        GET /field-officers/{id}/agroStats on EVENTS_API_URL (not main backend).
+        Same service as Swagger: events-cropeye.../field-officers/{id}/agroStats?end_date=...
+        """
+        if field_officer_id is None:
+            return None
+        fo_id = field_officer_id
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        url = f"{EVENTS_API_URL}/field-officers/{fo_id}/agroStats"
+        params = {"end_date": end_date}
+        if FIELD_OFFICER_AGROSTATS_SEND_AUTH:
+            headers = self._get_headers()
+        else:
+            headers = {"Accept": "application/json"}
+        fo_timeout = httpx.Timeout(
+            connect=20.0,
+            read=FIELD_OFFICER_AGROSTATS_READ_TIMEOUT,
+            write=20.0,
+            pool=20.0,
+        )
+        logger.info(
+            "[API SERVICE] field-officer agroStats → GET %s params=%s (fo_id=%s, auth=%s, read_timeout_s=%s)",
+            url,
+            params,
+            fo_id,
+            bool(headers.get("Authorization")),
+            FIELD_OFFICER_AGROSTATS_READ_TIMEOUT,
+        )
+        t0 = time.perf_counter()
+        try:
+            response = await self.client.get(
+                url,
+                headers=headers,
+                params=params,
+                timeout=fo_timeout,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, dict):
+                preview = "dict(keys=%s)" % (list(payload.keys())[:12],)
+            elif isinstance(payload, list):
+                preview = "list(len=%s)" % (len(payload),)
+            else:
+                preview = type(payload).__name__
+            elapsed = time.perf_counter() - t0
+            logger.info(
+                "[API SERVICE] field-officer agroStats ← success fo_id=%s status=%s payload=%s elapsed_s=%.2f",
+                fo_id,
+                response.status_code,
+                preview,
+                elapsed,
+            )
+            return payload
+        except httpx.HTTPStatusError as e:
+            snippet = (e.response.text or "")[:300].replace("\n", " ")
+            logger.warning(
+                "[API SERVICE] field-officer agroStats ← FAILED fo_id=%s status=%s url=%s body_snippet=%r",
+                fo_id,
+                e.response.status_code,
+                url,
+                snippet,
+            )
+            return None
+        except httpx.RequestError as e:
+            elapsed = time.perf_counter() - t0
+            logger.warning(
+                "[API SERVICE] field-officer agroStats ← network error fo_id=%s url=%s type=%s "
+                "elapsed_s=%.2f read_timeout_s=%s (if ReadTimeout: increase FIELD_OFFICER_AGROSTATS_READ_TIMEOUT "
+                "or try FIELD_OFFICER_AGROSTATS_SEND_AUTH=0 to match Swagger)",
+                fo_id,
+                url,
+                type(e).__name__,
+                elapsed,
+                FIELD_OFFICER_AGROSTATS_READ_TIMEOUT,
+            )
+            return None
+        except Exception as e:
+            logger.warning(
+                "[API SERVICE] field-officer agroStats ← error fo_id=%s url=%s err=%s",
+                fo_id,
+                url,
+                e,
+            )
+            return None
 
     # ==================================================
     # DASHBOARD APIs

@@ -72,9 +72,6 @@ class InitializeManagerRequest(BaseModel):
     """
     pass
 
-class CacheManagerAgroStatsRequest(BaseModel):
-    user_id: int
-
 class ManagerChatRequest(BaseModel):
     message: str
     field_officer_id: int
@@ -335,7 +332,9 @@ async def initialize_manager(
 ):
     """
     Call once after manager login (with Bearer token).
-    Fetches /users/contact-details/ and caches it in Redis by user_id (same idea as /initialize-plot).
+    Fetches /users/contact-details/, caches hierarchy, fetches each field officer's
+    /field-officers/{id}/agroStats in parallel, caches combined agro stats by manager
+    user_id, and runs the manager plot dashboard cache (formerly POST /cache-manager-agro-stats).
     """
     auth_token = credentials.credentials if credentials else None
     if not auth_token:
@@ -344,18 +343,58 @@ async def initialize_manager(
     user_id = _extract_user_id_from_token(auth_token)
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id missing and could not be decoded from token")
+    logger.info(
+        "[initialize-manager] start user_id=%s (will cache contact, FO agroStats, dashboard)",
+        user_id,
+    )
     await run_manager_contact_initialization(user_id, auth_token)
     status = redis_manager.get_manager_contact_status(user_id)
-    if status == "ready":
+    if status != "ready":
+        logger.warning(
+            "[initialize-manager] contact phase not ready user_id=%s status=%s — skipping agro + dashboard",
+            user_id,
+            status,
+        )
         return {
-            "status": "ready",
-            "message": "Manager contact details cached successfully",
+            "status": status or "failed",
+            "message": "Could not cache manager contact details. Check token and logs.",
             "user_id": user_id,
         }
+    profile = redis_manager.get_manager_contact_cache(user_id) or {}
+    field_officers = profile.get("field_officers") or []
+    logger.info(
+        "[initialize-manager] contact OK user_id=%s field_officers_count=%s",
+        user_id,
+        len(field_officers),
+    )
+    agro_stats = await _parallel_field_officer_agro_stats(auth_token, field_officers)
+    _mgr_agro_key = f"mgr_agro_stats:{user_id}"
+    redis_manager.set(_mgr_agro_key, agro_stats, ttl=86400)
+    logger.info(
+        "[initialize-manager] REDIS SET key=%s ttl=%s stored_items=%s description=combined FO agroStats list (JSON list of {field_officer_id, agro_stats})",
+        _mgr_agro_key,
+        86400,
+        len(agro_stats),
+    )
+    dash = await run_manager_dashboard_cache(user_id)
+    if not dash.get("ok"):
+        err = dash.get("error") or "dashboard cache failed"
+        if err == "public_plots cache missing":
+            raise HTTPException(status_code=500, detail=err)
+        logger.error("Manager dashboard cache failed user_id=%s: %s", user_id, err)
+        return {
+            "status": "partial",
+            "message": err,
+            "user_id": user_id,
+            "field_officers": field_officers,
+            "agro_stats": agro_stats,
+        }
     return {
-        "status": status or "failed",
-        "message": "Could not cache manager contact details. Check token and logs.",
+        "status": "ready",
+        "message": "Manager workspace initialized successfully",
         "user_id": user_id,
+        "field_officers": field_officers,
+        "agro_stats": agro_stats,
     }
 
 
@@ -389,170 +428,304 @@ def _alias_from_name(name: Optional[str]) -> Optional[str]:
     return parts[0].lower()
 
 
-@app.post("/cache-manager-agro-stats")
-async def cache_manager_agro_stats(request: CacheManagerAgroStatsRequest):
-    """
-    Cache dashboard-required event aggregates (agro/harvest/stress/indices)
-    for all plots that belong to this manager's farmers/field-officers.
-    """
-    user_id = request.user_id
-    if user_id is None:
-        raise HTTPException(status_code=400, detail="user_id is required")
+async def _parallel_field_officer_agro_stats(
+    auth_token: str,
+    field_officers: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """GET /field-officers/{id}/agroStats for each distinct field officer id; failures omitted."""
+    seen: set = set()
+    fo_ids: List[Any] = []
+    for fo in field_officers:
+        fid = fo.get("id")
+        if fid is None:
+            continue
+        key = str(fid)
+        if key in seen:
+            continue
+        seen.add(key)
+        fo_ids.append(fid)
+    if not fo_ids:
+        logger.info(
+            "[initialize-manager] field-officer agroStats: no field_officer ids to fetch (empty or missing id fields)",
+        )
+        return []
+    logger.info(
+        "[initialize-manager] field-officer agroStats: parallel asyncio.gather for fo_ids=%s (count=%s)",
+        fo_ids,
+        len(fo_ids),
+    )
+    api = get_api_service(auth_token)
+    results = await asyncio.gather(
+        *[api.get_field_officer_agro_stats(fo_id) for fo_id in fo_ids],
+        return_exceptions=True,
+    )
+    out: List[Dict[str, Any]] = []
+    for fo_id, res in zip(fo_ids, results):
+        if isinstance(res, Exception):
+            logger.warning(
+                "[initialize-manager] field-officer agroStats task exception fo_id=%s err=%s",
+                fo_id,
+                res,
+            )
+            continue
+        if res is not None:
+            out.append({"field_officer_id": fo_id, "agro_stats": res})
+    failed = len(fo_ids) - len(out)
+    logger.info(
+        "[initialize-manager] field-officer agroStats: done ok=%s failed_or_empty=%s total_calls=%s",
+        len(out),
+        failed,
+        len(fo_ids),
+    )
+    if not out and fo_ids:
+        logger.warning(
+            "[initialize-manager] all field-officer agroStats calls returned no data — "
+            "check EVENTS_API_URL /field-officers/{id}/agroStats?end_date=... and HTTP status in logs above",
+        )
+    return out
 
+
+async def run_manager_dashboard_cache(user_id: int) -> Dict[str, Any]:
+    """
+    Cache dashboard aggregates (agro/harvest/stress/indices) for manager plots.
+    Caller must have already populated mgr_contact cache for user_id.
+    """
     profile = redis_manager.get_manager_contact_cache(user_id)
     if not profile or profile.get("error"):
-        raise HTTPException(
-            status_code=400,
-            detail="manager contact cache missing/failed; call POST /initialize-manager first",
-        )
+        return {"ok": False, "error": "manager contact cache missing/failed"}
 
     public_plots = redis_manager.get("public_plots")
     if not public_plots:
-        raise HTTPException(status_code=500, detail="public_plots cache missing; restart server to re-preload")
+        return {"ok": False, "error": "public_plots cache missing"}
 
-    redis_manager.set(f"mgr_agro_status:{user_id}", "processing", ttl=86400)
+    _dash_status_key = f"mgr_agro_status:{user_id}"
+    redis_manager.set(_dash_status_key, "processing", ttl=86400)
+    logger.info(
+        "[initialize-manager] dashboard cache: REDIS SET key=%s value=processing ttl=86400",
+        _dash_status_key,
+    )
 
-    manager_field_officers = profile.get("field_officers") or []
-    alias_to_field_officer_id: Dict[str, Any] = {}
-    manager_field_officer_ids: set = set()
-    for fo in manager_field_officers:
-        fo_id = fo.get("id")
-        if fo_id is not None:
-            manager_field_officer_ids.add(str(fo_id))
-        alias = _alias_from_name(fo.get("name"))
-        if fo_id is not None and alias:
-            alias_to_field_officer_id[alias] = fo_id
-
-    manager_farmers = profile.get("farmers") or []
-    manager_farmer_ids = set()
-    manager_farmer_names = set()
-    for f in manager_farmers:
-        fid = f.get("id")
-        if fid is not None:
-            manager_farmer_ids.add(str(fid))
-        name = f.get("name")
-        if name:
-            manager_farmer_names.add(str(name).strip().lower())
-
-    field_officer_plots: Dict[Any, set] = {}
-    farmer_plots: Dict[Any, set] = {}
-    all_plot_ids: set = set()
-
-    for officer in public_plots.get("field_officers", []) or []:
-        officer_first = officer.get("first_name") or ""
-        officer_name_alias = str(officer_first).strip().lower() or None
-        officer_id = officer.get("id")
-
-        for farmer in officer.get("farmers", []) or []:
-            farmer_id = farmer.get("id") or farmer.get("fastapi_farmer_id") or farmer.get("farmer_id") or None
-            farmer_name = farmer.get("name") or farmer.get("full_name") or ""
-            farmer_name_l = str(farmer_name).strip().lower()
-
-            is_manager_farmer = False
-            if farmer_id is not None and str(farmer_id) in manager_farmer_ids:
-                is_manager_farmer = True
-            elif farmer_name_l and farmer_name_l in manager_farmer_names:
-                is_manager_farmer = True
-
-            if not is_manager_farmer:
-                continue
-
-            plot_list = farmer.get("plots", []) or []
-            public_fo_alias = farmer.get("field_officer") or officer_name_alias or _alias_from_name(officer.get("name"))
-            if isinstance(public_fo_alias, str):
-                public_fo_alias = public_fo_alias.strip().lower()
-            else:
-                public_fo_alias = None
-
-            resolved_fo_id = None
-            if officer_id is not None and str(officer_id) in manager_field_officer_ids:
-                resolved_fo_id = officer_id
-            if resolved_fo_id is None and public_fo_alias:
-                resolved_fo_id = alias_to_field_officer_id.get(public_fo_alias)
-
-            for plot in plot_list:
-                plot_id = (
-                    plot.get("fastapi_plot_id")
-                    or plot.get("id")
-                    or plot.get("plot_id")
-                    or plot.get("plot_name")
-                )
-                if plot_id is None:
-                    continue
-                plot_id = str(plot_id)
-                all_plot_ids.add(plot_id)
-                if resolved_fo_id is not None:
-                    field_officer_plots.setdefault(resolved_fo_id, set()).add(plot_id)
-                if farmer_id is not None:
-                    farmer_plots.setdefault(str(farmer_id), set()).add(plot_id)
-
-    # Cache allowed plot ids for validation in /chat/manager
-    for fo_id, plots_set in field_officer_plots.items():
-        redis_manager.set(f"mgr_allowed_plots:{user_id}:{fo_id}", list(plots_set), ttl=86400)
-    for farmer_id, plots_set in farmer_plots.items():
-        redis_manager.set(f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}", list(plots_set), ttl=86400)
-    redis_manager.set(f"mgr_allowed_plots_all:{user_id}", list(all_plot_ids), ttl=86400)
-
-    today = datetime.now().strftime("%Y-%m-%d")
-    api = get_api_service(None)
-
-    # Bulk agro stats (much fewer HTTP calls than per-plot)
-    agro_raw: Dict[str, Any] = {}
     try:
-        resp = await api.client.get(
-            f"{EVENTS_API_URL}/plots/agroStats",
-            params={"end_date": today},
-            headers=api._get_headers(),
+        manager_field_officers = profile.get("field_officers") or []
+        alias_to_field_officer_id: Dict[str, Any] = {}
+        manager_field_officer_ids: set = set()
+        for fo in manager_field_officers:
+            fo_id = fo.get("id")
+            if fo_id is not None:
+                manager_field_officer_ids.add(str(fo_id))
+            alias = _alias_from_name(fo.get("name"))
+            if fo_id is not None and alias:
+                alias_to_field_officer_id[alias] = fo_id
+
+        manager_farmers = profile.get("farmers") or []
+        manager_farmer_ids = set()
+        manager_farmer_names = set()
+        for f in manager_farmers:
+            fid = f.get("id")
+            if fid is not None:
+                manager_farmer_ids.add(str(fid))
+            name = f.get("name")
+            if name:
+                manager_farmer_names.add(str(name).strip().lower())
+
+        field_officer_plots: Dict[Any, set] = {}
+        farmer_plots: Dict[Any, set] = {}
+        all_plot_ids: set = set()
+
+        for officer in public_plots.get("field_officers", []) or []:
+            officer_first = officer.get("first_name") or ""
+            officer_name_alias = str(officer_first).strip().lower() or None
+            officer_id = officer.get("id")
+
+            for farmer in officer.get("farmers", []) or []:
+                farmer_id = farmer.get("id") or farmer.get("fastapi_farmer_id") or farmer.get("farmer_id") or None
+                farmer_name = farmer.get("name") or farmer.get("full_name") or ""
+                farmer_name_l = str(farmer_name).strip().lower()
+
+                is_manager_farmer = False
+                if farmer_id is not None and str(farmer_id) in manager_farmer_ids:
+                    is_manager_farmer = True
+                elif farmer_name_l and farmer_name_l in manager_farmer_names:
+                    is_manager_farmer = True
+
+                if not is_manager_farmer:
+                    continue
+
+                plot_list = farmer.get("plots", []) or []
+                public_fo_alias = farmer.get("field_officer") or officer_name_alias or _alias_from_name(officer.get("name"))
+                if isinstance(public_fo_alias, str):
+                    public_fo_alias = public_fo_alias.strip().lower()
+                else:
+                    public_fo_alias = None
+
+                resolved_fo_id = None
+                if officer_id is not None and str(officer_id) in manager_field_officer_ids:
+                    resolved_fo_id = officer_id
+                if resolved_fo_id is None and public_fo_alias:
+                    resolved_fo_id = alias_to_field_officer_id.get(public_fo_alias)
+
+                for plot in plot_list:
+                    plot_id = (
+                        plot.get("fastapi_plot_id")
+                        or plot.get("id")
+                        or plot.get("plot_id")
+                        or plot.get("plot_name")
+                    )
+                    if plot_id is None:
+                        continue
+                    plot_id = str(plot_id)
+                    all_plot_ids.add(plot_id)
+                    if resolved_fo_id is not None:
+                        field_officer_plots.setdefault(resolved_fo_id, set()).add(plot_id)
+                    if farmer_id is not None:
+                        farmer_plots.setdefault(str(farmer_id), set()).add(plot_id)
+
+        logger.info(
+            "[initialize-manager] dashboard cache: plot map built user_id=%s "
+            "distinct_plots=%s field_officer_plot_groups=%s farmer_plot_groups=%s",
+            user_id,
+            len(all_plot_ids),
+            len(field_officer_plots),
+            len(farmer_plots),
         )
-        if resp.status_code == 200 and isinstance(resp.json(), dict):
-            agro_raw = resp.json()
-    except Exception:
-        agro_raw = {}
+        if not all_plot_ids:
+            logger.warning(
+                "[initialize-manager] dashboard cache: no plots matched manager farmers in public_plots — "
+                "mgr_allowed_plots* will be empty; check public_plots vs contact-details farmer ids/names",
+            )
 
-    for plot_id in all_plot_ids:
-        agro = None
-        if plot_id in agro_raw:
-            agro = agro_raw.get(plot_id)
-        else:
-            # Some keys may arrive quoted or not fully normalized
-            for k, v in agro_raw.items():
-                if str(k).replace('"', "") == plot_id:
-                    agro = v
-                    break
-        if agro is not None:
-            redis_manager.set(f"agro_stats_{plot_id}_{today}", agro, ttl=3600)
+        for fo_id, plots_set in field_officer_plots.items():
+            k = f"mgr_allowed_plots:{user_id}:{fo_id}"
+            redis_manager.set(k, list(plots_set), ttl=86400)
+            logger.info(
+                "[initialize-manager] dashboard cache: REDIS SET key=%s ttl=86400 plot_count=%s",
+                k,
+                len(plots_set),
+            )
+        for farmer_id, plots_set in farmer_plots.items():
+            k = f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}"
+            redis_manager.set(k, list(plots_set), ttl=86400)
+            logger.info(
+                "[initialize-manager] dashboard cache: REDIS SET key=%s ttl=86400 plot_count=%s",
+                k,
+                len(plots_set),
+            )
+        _plots_all_key = f"mgr_allowed_plots_all:{user_id}"
+        redis_manager.set(_plots_all_key, list(all_plot_ids), ttl=86400)
+        logger.info(
+            "[initialize-manager] dashboard cache: REDIS SET key=%s ttl=86400 plot_count=%s",
+            _plots_all_key,
+            len(all_plot_ids),
+        )
 
-    # Per-plot harvest/stress/indices
-    sem = asyncio.Semaphore(6)
+        today = datetime.now().strftime("%Y-%m-%d")
+        api = get_api_service(None)
 
-    async def process_plot(pid: str):
-        async with sem:
-            try:
-                harvest = await api.get_harvest_status(pid)
-                redis_manager.set(f"harvest_status_{pid}", harvest, ttl=3600)
-            except Exception:
-                pass
-            try:
-                stress = await api.get_stress_events(pid)
-                redis_manager.set(f"stress_{pid}", stress, ttl=3600)
-            except Exception:
-                pass
-            try:
-                indices = await api.get_field_indices(pid, start_date=None, end_date=today)
-                redis_manager.set(f"indices_{pid}_None_{today}", indices, ttl=43200)
-            except Exception:
-                pass
+        agro_raw: Dict[str, Any] = {}
+        _events_agro_url = f"{EVENTS_API_URL}/plots/agroStats"
+        try:
+            logger.info(
+                "[initialize-manager] dashboard cache: calling GET %s params end_date=%s",
+                _events_agro_url,
+                today,
+            )
+            resp = await api.client.get(
+                _events_agro_url,
+                params={"end_date": today},
+                headers=api._get_headers(),
+            )
+            if resp.status_code == 200 and isinstance(resp.json(), dict):
+                agro_raw = resp.json()
+                logger.info(
+                    "[initialize-manager] dashboard cache: events agroStats ← success status=200 keys_in_payload=%s",
+                    len(agro_raw),
+                )
+            else:
+                logger.warning(
+                    "[initialize-manager] dashboard cache: events agroStats ← non-200 or non-dict status=%s",
+                    getattr(resp, "status_code", None),
+                )
+        except Exception as ex:
+            logger.warning(
+                "[initialize-manager] dashboard cache: events agroStats ← exception %s",
+                ex,
+            )
+            agro_raw = {}
 
-    await asyncio.gather(*[process_plot(pid) for pid in all_plot_ids])
+        _plots_agro_written = 0
+        for plot_id in all_plot_ids:
+            agro = None
+            if plot_id in agro_raw:
+                agro = agro_raw.get(plot_id)
+            else:
+                for agro_k, v in agro_raw.items():
+                    if str(agro_k).replace('"', "") == plot_id:
+                        agro = v
+                        break
+            if agro is not None:
+                pk = f"agro_stats_{plot_id}_{today}"
+                redis_manager.set(pk, agro, ttl=3600)
+                _plots_agro_written += 1
+        logger.info(
+            "[initialize-manager] dashboard cache: per-plot agro from bulk map → REDIS writes=%s ttl=3600 key_pattern=agro_stats_{plot_id}_%s",
+            _plots_agro_written,
+            today,
+        )
 
-    redis_manager.set(f"mgr_agro_status:{user_id}", "ready", ttl=86400)
-    return {
-        "status": "ready",
-        "user_id": user_id,
-        "total_plots": len(all_plot_ids),
-        "field_officers_mapped": len(field_officer_plots),
-        "farmer_contacts_mapped": len(farmer_plots),
-    }
+        sem = asyncio.Semaphore(6)
+
+        async def process_plot(pid: str):
+            async with sem:
+                try:
+                    harvest = await api.get_harvest_status(pid)
+                    redis_manager.set(f"harvest_status_{pid}", harvest, ttl=3600)
+                except Exception:
+                    pass
+                try:
+                    stress = await api.get_stress_events(pid)
+                    redis_manager.set(f"stress_{pid}", stress, ttl=3600)
+                except Exception:
+                    pass
+                try:
+                    indices = await api.get_field_indices(pid, start_date=None, end_date=today)
+                    redis_manager.set(f"indices_{pid}_None_{today}", indices, ttl=43200)
+                except Exception:
+                    pass
+
+        if all_plot_ids:
+            logger.info(
+                "[initialize-manager] dashboard cache: parallel per-plot harvest/stress/indices for plot_count=%s (semaphore=6)",
+                len(all_plot_ids),
+            )
+        await asyncio.gather(*[process_plot(pid) for pid in all_plot_ids])
+        if all_plot_ids:
+            logger.info(
+                "[initialize-manager] dashboard cache: per-plot Redis keys set "
+                "(harvest_status_{plot}, stress_{plot}, indices_{plot}_None_%s ttl=43200)",
+                today,
+            )
+
+        redis_manager.set(_dash_status_key, "ready", ttl=86400)
+        logger.info(
+            "[initialize-manager] dashboard cache: REDIS SET key=%s value=ready ttl=86400 — dashboard phase complete user_id=%s",
+            _dash_status_key,
+            user_id,
+        )
+        return {
+            "ok": True,
+            "user_id": user_id,
+            "total_plots": len(all_plot_ids),
+            "field_officers_mapped": len(field_officer_plots),
+            "farmer_contacts_mapped": len(farmer_plots),
+        }
+    except Exception as e:
+        logger.exception("run_manager_dashboard_cache failed user_id=%s", user_id)
+        redis_manager.set(_dash_status_key, "failed", ttl=86400)
+        logger.error(
+            "[initialize-manager] dashboard cache: REDIS SET key=%s value=failed ttl=86400",
+            _dash_status_key,
+        )
+        return {"ok": False, "error": str(e)}
 
 
 def _manager_cache_gate_response(user_id: Optional[int]):
@@ -1101,7 +1274,7 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
             return {
                 "intent": "general",
                 "language": "english",
-                "response": "Manager plots for this field-officer are not cached. Call POST /cache-manager-agro-stats first.",
+                "response": "Manager plots for this field-officer are not cached. Call POST /initialize-manager again with your Bearer token.",
                 "data": {"error": "manager_plots_not_cached_for_field_officer"},
             }
         allowed_plot_set = {str(pid) for pid in (allowed_plots or [])}
@@ -1142,7 +1315,7 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
             return {
                 "intent": "general",
                 "language": "english",
-                "response": "Plot dashboard data not cached. Call POST /cache-manager-agro-stats first.",
+                "response": "Plot dashboard data not cached. Call POST /initialize-manager again with your Bearer token.",
                 "data": {"error": "plot_data_not_cached"},
             }
 

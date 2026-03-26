@@ -81,6 +81,7 @@ class RedisManager:
             relevant_prefixes = (
                 "mgr_contact:",
                 "mgr_agro_status:",
+                "mgr_agro_stats:",
                 "mgr_allowed_plots:",
                 "mgr_allowed_farmer_plots:",
                 "mgr_allowed_plots_all:",
