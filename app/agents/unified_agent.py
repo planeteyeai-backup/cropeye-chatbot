@@ -1,6 +1,6 @@
 # unified_agent.py
 from app.utils.json_utils import safe_json
-# from app.config import llm
+
 from app.config import call_llm 
 import json
 from app.prompts.intent_prompt import INTENT_SYSTEM_PROMPT
@@ -93,16 +93,7 @@ async def unified_agent(state: dict) -> dict:
             content = await call_llm(intent_prompt)
             print(f"⏱ Intent LLM time: {time.perf_counter() - start:.3f}s")
    
-            # content = ""
-            # if hasattr(response, 'content'):
-            #     content = response.content
-            # elif hasattr(response, 'text'):
-            #     content = response.text
-            # elif isinstance(response, str):
-            #     content = response
-            # else:
-            #     content = str(response)
-            
+
             result = safe_json(content)
             
             intent = result.get("intent")

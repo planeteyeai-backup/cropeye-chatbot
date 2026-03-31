@@ -1,5 +1,7 @@
 # app/services/api_service.py
+# Cropeye Chatbot - API Service
 
+import asyncio
 import httpx
 import os
 import time
@@ -17,11 +19,11 @@ PLOT_API_URL = os.getenv("PLOT_API_URL", "https://admin-cropeye.up.railway.app")
 EVENTS_API_URL = os.getenv("EVENTS_API_URL", "https://events-cropeye.up.railway.app")
 FIELD_API_URL = os.getenv("FIELD_API_URL", "https://sef-cropeye.up.railway.app")
 WEATHER_API_URL = os.getenv("WEATHER_API_URL", "https://weather-cropeye.up.railway.app")
-# FO-scoped agro can return a large JSON; default client timeout is 30s and can ReadTimeout first.
+
 FIELD_OFFICER_AGROSTATS_READ_TIMEOUT = float(
     os.getenv("FIELD_OFFICER_AGROSTATS_READ_TIMEOUT", "120")
 )
-# Swagger often calls events without Bearer; set to 0 if your events API is public reads and auth slows or breaks.
+
 _FIELD_OFFICER_AGRO_AUTH_ENV = os.getenv("FIELD_OFFICER_AGROSTATS_SEND_AUTH", "1").strip().lower()
 FIELD_OFFICER_AGROSTATS_SEND_AUTH = _FIELD_OFFICER_AGRO_AUTH_ENV in (
     "1",
@@ -250,6 +252,80 @@ class APIService:
 
         except httpx.HTTPError as e:
             return {"error": f"Harvest status fetch failed: {str(e)}"}
+
+    # ----------------------------------------------------------------
+    async def get_harvest_status_with_date(
+        self,
+        plot_id: str,
+        end_date: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """POST events sugarcane-harvest for one plot with end_date."""
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        try:
+            url = f"{EVENTS_API_URL}/sugarcane-harvest"
+            response = await self.client.post(
+                url,
+                params={"plot_name": plot_id, "end_date": end_date},
+                headers=self._get_headers(),
+            )
+            response.raise_for_status()
+            data = response.json()
+            return data if isinstance(data, dict) else {}
+        except httpx.HTTPError as e:
+            return {"error": f"Harvest status fetch failed: {str(e)}"}
+
+    # ----------------------------------------------------------------
+    async def get_agro_stats_bulk(self, end_date: Optional[str] = None) -> Dict[str, Any]:
+        """
+        GET events /plots/agroStats?end_date=... and return the full plot map.
+        Keys in payload can be plain IDs or quoted IDs.
+        """
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        try:
+            url = f"{EVENTS_API_URL}/plots/agroStats"
+            response = await self.client.get(
+                url,
+                params={"end_date": end_date},
+                headers=self._get_headers(),
+            )
+            response.raise_for_status()
+            data = response.json()
+            return data if isinstance(data, dict) else {}
+        except httpx.HTTPError as e:
+            logger.warning("[API SERVICE] bulk agroStats failed end_date=%s err=%s", end_date, e)
+            return {}
+
+    # ----------------------------------------------------------------
+    async def get_harvest_status_bulk(
+        self,
+        plot_ids: List[str],
+        end_date: Optional[str] = None,
+        concurrency: int = 10,
+    ) -> Dict[str, str]:
+        """Fetch harvest status for multiple plots in parallel."""
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        status_by_plot: Dict[str, str] = {}
+        if not plot_ids:
+            return status_by_plot
+
+        sem = asyncio.Semaphore(max(1, concurrency))
+
+        async def _one(plot_id: str) -> None:
+            async with sem:
+                res = await self.get_harvest_status_with_date(plot_id, end_date=end_date)
+                raw = (
+                    res.get("harvest_status")
+                    or (res.get("harvest_summary") or {}).get("harvest_status")
+                    or ((res.get("features") or [{}])[0].get("properties") or {}).get("harvest_status")
+                )
+                if raw:
+                    status_by_plot[plot_id] = str(raw)
+
+        await asyncio.gather(*[_one(str(pid)) for pid in plot_ids], return_exceptions=True)
+        return status_by_plot
 
     # ----------------------------------------------------------------
     async def get_agro_stats( self, plot_id: str, end_date: Optional[str] = None) -> Dict[str, Any]:

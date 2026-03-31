@@ -1,5 +1,5 @@
 
-# app/main.py
+# app/main.py cropeye chatbot
 import json
 import base64
 import asyncio
@@ -78,7 +78,11 @@ class InitializeManagerRequest(BaseModel):
 
 class ManagerChatRequest(BaseModel):
     message: str
-    plot_id: str
+    plot_id: Optional[str] = None
+    region: Optional[str] = None
+    representative: Optional[str] = None
+    sugarcane_type: Optional[str] = None
+    variety: Optional[str] = None
 
 def _extract_user_id_from_token(token: str) -> Optional[int]:
     """
@@ -112,7 +116,12 @@ class VoiceChatRequest(BaseModel):
     user_id: Optional[int] = None
     plot_id: Optional[str] = None
     auth_token: Optional[str] = None
-    include_audio: Optional[bool] = True 
+    include_audio: Optional[bool] = True
+    region: Optional[str] = None
+    representative: Optional[str] = None
+    sugarcane_type: Optional[str] = None
+    variety: Optional[str] = None
+    veriety: Optional[str] = None
 
 @app.on_event("startup")
 async def preload_public_plots():
@@ -1357,7 +1366,7 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
         if not user_id:
             raise HTTPException(status_code=400, detail="user_id missing and could not be decoded from token")
 
-        plot_id = str(req.plot_id)
+        plot_id = str(req.plot_id) if req.plot_id is not None else None
         field_officer_id = None
         farmer_id = None
 
@@ -1365,7 +1374,8 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
         if gate:
             return gate
 
-        thread_id = f"mgr_{user_id}_{plot_id}"
+        thread_plot_key = plot_id or "all"
+        thread_id = f"mgr_{user_id}_{thread_plot_key}"
         config = {"configurable": {"thread_id": thread_id}}
 
         snapshot = mgr_graph.get_state(config)
@@ -1379,52 +1389,62 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
         previous_context = previous_values.get("context", {})
         auth_token = auth_token or previous_context.get("auth_token")
         cached_profile = redis_manager.get_manager_contact_cache(user_id)
-        plot_cached = redis_manager.get_plot_cached_data(plot_id) or {}
+        plot_cached = redis_manager.get_plot_cached_data(plot_id) if plot_id else {}
 
-        # Resolve selected plot_id from manager cached agro (even when field_officer_id
-        # is not provided in request body).
-        resolved_fo_id, matched_agro = resolve_manager_plot_cache(
-            user_id=user_id,
-            plot_id=plot_id,
-            field_officer_id=field_officer_id,
-            cached_data=plot_cached,
-        )
-        if field_officer_id is None:
-            field_officer_id = resolved_fo_id
-        if isinstance(matched_agro, dict) and matched_agro:
-            plot_cached["agro"] = matched_agro
-        if not manager_has_usable_plot_dashboard_data(
-            user_id, field_officer_id, plot_id, plot_cached
-        ):
-            return {
-                "intent": "general",
-                "language": "english",
-                "response": "Plot data not found in manager cache for selected plot_id. Run POST /initialize-manager and retry.",
-                "data": {"error": "plot_data_not_cached_for_plot_id", "plot_id": plot_id},
-            }
-
-        # Keep validation checks when optional ids are provided.
-        if field_officer_id is not None:
-            allowed_plots = redis_manager.get(f"mgr_allowed_plots:{user_id}:{field_officer_id}")
-            if allowed_plots:
-                allowed_plot_set = {str(pid) for pid in (allowed_plots or [])}
-                if plot_id not in allowed_plot_set:
-                    return {
-                        "intent": "general",
-                        "language": "english",
-                        "response": "Selected plot does not belong to the chosen field-officer. Please select a valid combination.",
-                        "data": {"error": "plot_field_officer_mismatch"},
-                    }
-
-        if farmer_id is not None:
-            allowed_farmer_plots = redis_manager.get(f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}")
-            if allowed_farmer_plots and plot_id not in {str(pid) for pid in allowed_farmer_plots}:
+        # If plot_id is provided, keep existing plot-level validation.
+        # If plot_id is omitted, harvesting can run manager-wide.
+        if plot_id:
+            # Resolve selected plot_id from manager cached agro (even when field_officer_id
+            # is not provided in request body).
+            resolved_fo_id, matched_agro = resolve_manager_plot_cache(
+                user_id=user_id,
+                plot_id=plot_id,
+                field_officer_id=field_officer_id,
+                cached_data=plot_cached,
+            )
+            if field_officer_id is None:
+                field_officer_id = resolved_fo_id
+            if isinstance(matched_agro, dict) and matched_agro:
+                plot_cached["agro"] = matched_agro
+            if not manager_has_usable_plot_dashboard_data(
+                user_id, field_officer_id, plot_id, plot_cached
+            ):
                 return {
                     "intent": "general",
                     "language": "english",
-                    "response": "Selected plot does not belong to the chosen farmer. Please select a valid combination.",
-                    "data": {"error": "plot_farmer_mismatch"},
+                    "response": "Plot data not found in manager cache for selected plot_id. Run POST /initialize-manager and retry.",
+                    "data": {"error": "plot_data_not_cached_for_plot_id", "plot_id": plot_id},
                 }
+
+            # Keep validation checks when optional ids are provided.
+            if field_officer_id is not None:
+                allowed_plots = redis_manager.get(f"mgr_allowed_plots:{user_id}:{field_officer_id}")
+                if allowed_plots:
+                    allowed_plot_set = {str(pid) for pid in (allowed_plots or [])}
+                    if plot_id not in allowed_plot_set:
+                        return {
+                            "intent": "general",
+                            "language": "english",
+                            "response": "Selected plot does not belong to the chosen field-officer. Please select a valid combination.",
+                            "data": {"error": "plot_field_officer_mismatch"},
+                        }
+
+            if farmer_id is not None:
+                allowed_farmer_plots = redis_manager.get(f"mgr_allowed_farmer_plots:{user_id}:{farmer_id}")
+                if allowed_farmer_plots and plot_id not in {str(pid) for pid in allowed_farmer_plots}:
+                    return {
+                        "intent": "general",
+                        "language": "english",
+                        "response": "Selected plot does not belong to the chosen farmer. Please select a valid combination.",
+                        "data": {"error": "plot_farmer_mismatch"},
+                    }
+
+        harvest_filters = {
+            "region": req.region,
+            "representative": req.representative,
+            "sugarcane_type": req.sugarcane_type,
+            "variety": req.variety or req.veriety,
+        }
 
         state = {
             "input": req.message,
@@ -1441,6 +1461,7 @@ async def chat_manager(req: ManagerChatRequest, credentials: HTTPAuthorizationCr
                 "cached_data": plot_cached,
                 "field_officer_id": field_officer_id,
                 "farmer_id": farmer_id,
+                "harvest_filters": harvest_filters,
             },
             "analysis": None,
             "final_output": None,
@@ -1521,6 +1542,13 @@ async def voice_chat_manager(request: VoiceChatRequest):
     messages = previous_values.get("messages", [])
     messages.append(HumanMessage(content=user_message))
 
+    harvest_filters = {
+        "region": request.region,
+        "representative": request.representative,
+        "sugarcane_type": request.sugarcane_type,
+        "variety": request.variety or request.veriety,
+    }
+
     state = {
         "input": user_message,
         "messages": messages,
@@ -1534,6 +1562,7 @@ async def voice_chat_manager(request: VoiceChatRequest):
             "auth_token": request.auth_token or (previous_values.get("context", {}) or {}).get("auth_token"),
             "cached_manager_contact": cached_profile,
             "cached_data": plot_cached,
+            "harvest_filters": harvest_filters,
         },
         "analysis": None,
         "final_output": None,

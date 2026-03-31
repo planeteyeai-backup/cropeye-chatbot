@@ -1,4 +1,4 @@
-# app/domain/weather/forecast.py
+# app/domain/weather/forecast.py cropeye chatbot
 
 class WeatherForecast:
 

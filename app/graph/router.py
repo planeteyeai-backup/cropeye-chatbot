@@ -28,7 +28,7 @@ FIELD_HEALTH_INTENTS = {
     "field_score",
     "crop_health_analysis",
 }
-FERTILIZER_INTENTS = {
+FERTILIZER_INTENTS = { 
     "fertilizer_schedule",
     "fertilizer_advice",
 }
