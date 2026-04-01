@@ -80,6 +80,23 @@ class ManagerChatRequest(BaseModel):
     message: str
     plot_id: str
 
+def _is_farmer_general_message(message: str) -> bool:
+    message_lower = (message or "").lower().strip()
+    if not message_lower:
+        return False
+
+    simple_greetings = {
+        "hi", "hello", "hey", "namaste", "नमस्ते", "thanks", "thank you", "bye",
+        "goodbye", "ok", "okay", "yes", "no", "hmm", "help", "who are you", "how are you", "how are you doing"
+    }
+    return message_lower in simple_greetings or (
+        len(message_lower.split()) <= 2
+        and any(
+            word in message_lower
+            for word in ["hi", "hello", "hey", "thanks", "bye", "how are you", "how are you doing"]
+        )
+    )
+
 def _extract_user_id_from_token(token: str) -> Optional[int]:
     """
     Extract `user_id` claim from JWT without verifying signature.
@@ -865,14 +882,7 @@ async def chat(request: ChatRequest):
     plot_id = request.plot_id 
     plot_id = str(plot_id)
 
-    message_lower = request.message.lower().strip()
-    simple_greetings = {
-        "hi", "hello", "hey", "namaste", "नमस्ते", "thanks", "thank you", "bye", 
-        "goodbye", "ok", "okay", "yes", "no", "hmm", "help", "who are you", "how are you", "how are you doing"
-    }
-    is_simple_greeting = message_lower in simple_greetings or (
-        len(message_lower.split()) <= 2 and any(word in message_lower for word in ["hi", "hello", "hey", "thanks", "bye", "how are you", "how are you doing"])
-    )
+    is_simple_greeting = _is_farmer_general_message(request.message)
     thread_id = f"{user_id}_{plot_id}"
     config = {
         "configurable": {
@@ -920,6 +930,19 @@ async def chat(request: ChatRequest):
         "analysis": None,
         "final_response": None
     }
+
+    # Early general-intent short-circuit (same intent-first flow as field-officer):
+    # skip farm-context/cache/domain pipeline for obvious greetings/chitchat.
+    if is_simple_greeting:
+        result = await graph.ainvoke(state, config)
+        return {
+            "language": result.get("user_language"),
+            "intent": result.get("intent"),
+            "entities": result.get("entities"),
+            "context": result.get("context"),
+            "analysis": result.get("analysis"),
+            "response": result.get("final_response")
+        }
 
     farm_context = redis_manager.get_farm_context(plot_id)
     timer.step("farm context fetch")
@@ -1037,6 +1060,56 @@ async def voice_chat(request: VoiceChatRequest):
         "analysis": None,
         "final_response": None
     }
+
+    # Keep voice behavior aligned with /chat/farmer for general greetings.
+    if _is_farmer_general_message(user_message):
+        try:
+            result = await graph.ainvoke(state, config)
+        except Exception:
+            logger.exception("voicebot/farmer: graph.ainvoke failed in general-intent short-circuit")
+            speak_text = VOICE_ERROR_CHATBOT
+            tts_lang = get_tts_lang(request.language, speak_text, request.language)
+
+            audio_base64_out = None
+            if include_audio:
+                audio_bytes = await text_to_speech(speak_text, tts_lang)
+                audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+            return {
+                "language": tts_lang,
+                "response": speak_text,
+                "speak_text": speak_text,
+                "audio_base64": audio_base64_out,
+                "transcribed": user_message,
+                "error": "chatbot_error",
+            }
+
+        final_response = result.get("final_response") or ""
+        user_language = result.get("user_language")
+        tts_lang = get_tts_lang(
+            user_language,
+            final_response,
+            request.language,
+        )
+        speak_text = clean_text_for_tts(final_response)
+
+        audio_base64_out = None
+        if include_audio and speak_text:
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+        return {
+            "language": result.get("user_language"),
+            "intent": result.get("intent"),
+            "entities": result.get("entities"),
+            "context": result.get("context"),
+            "analysis": result.get("analysis"),
+            "response": final_response,
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message,
+            "error": None,
+        }
 
     farm_context = redis_manager.get_farm_context(plot_id)
     if not farm_context:
