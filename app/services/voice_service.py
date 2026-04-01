@@ -6,7 +6,7 @@ import edge_tts
 import base64
 import re
 import io
-import os
+import os 
 import tempfile
 import subprocess
 from gtts import gTTS
@@ -49,14 +49,32 @@ def debug(msg: str):
     print(f"[VOICE DEBUG] {msg}")
 
 
-def get_tts_lang(user_language: Optional[str]) -> str:
-    """Resolve gTTS language code from chatbot user_language. Default to English."""
-    if not user_language:
-        # return "en"
-        return DEFAULT_TTS["voice"]
+def get_tts_lang(
+    user_language: Optional[str],
+    response_text: Optional[str] = None,
+    ui_language: Optional[str] = None,
+) -> str:
+    """
+    Resolve Edge-TTS voice.
+    - ui_language: chat language from frontend (mr/hi/en) — highest priority.
+    - If graph says \"english\" but final_response is Devanagari, do not use English voice
+      (common LLM/state mismatch for farmer Marathi answers).
+    """
+    ui_key = (ui_language or "").strip().lower()
+    if ui_key in USER_LANG_TO_TTS:
+        return USER_LANG_TO_TTS[ui_key]["voice"]
+
+    if response_text and re.search(r"[\u0900-\u097F]", response_text):
+        state_key = (user_language or "").strip().lower()
+        if state_key in ("hi", "hindi"):
+            return USER_LANG_TO_TTS["hi"]["voice"]
+        return USER_LANG_TO_TTS["mr"]["voice"]
+
     key = (user_language or "").strip().lower()
-    # return USER_LANG_TO_GTTS.get(key, "en")
-    return USER_LANG_TO_TTS.get(key, DEFAULT_TTS)["voice"]
+    if key in USER_LANG_TO_TTS:
+        return USER_LANG_TO_TTS[key]["voice"]
+
+    return DEFAULT_TTS["voice"]
 
 #new
 def _resolve_tts_settings(lang_or_voice: Optional[str]) -> dict:
@@ -261,17 +279,10 @@ async def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
         if audio_bytes:
             debug("Neural TTS successful")
             return audio_bytes
-        debug("Neural TTS returned empty audio, falling back to gTTS")
+        debug("Neural TTS returned empty audio")
+        return None
     except Exception as e:
         debug(f"Neural TTS failed: {e}")
-
-    try:
-        debug(f"Falling back to gTTS (lang={fallback_lang})")
-        audio_bytes = _text_to_speech_gtts(text, fallback_lang)
-        debug("Fallback gTTS successful")
-        return audio_bytes
-    except Exception as e:
-        debug(f"Fallback gTTS failed: {e}")
         return None
 
 

@@ -131,4 +131,22 @@ class RedisManager:
             for k, v in zip(keys.keys(), values)
         }
 
+    # ---------- Manager (contact-details cache, per user_id) ----------
+    def set_manager_contact_status(self, user_id, status: str):
+        key = f"mgr_contact_status:{user_id}"
+        self.client.set(key, status)
+
+    def get_manager_contact_status(self, user_id):
+        key = f"mgr_contact_status:{user_id}"
+        status = self.client.get(key)
+        if not status:
+            return None
+        return status.decode() if isinstance(status, (bytes, bytearray)) else str(status)
+
+    def set_manager_contact_cache(self, user_id, data, ttl=86400):
+        self.set(f"mgr_contact:{user_id}", data, ttl=ttl)
+
+    def get_manager_contact_cache(self, user_id):
+        return self.get(f"mgr_contact:{user_id}")
+
 redis_manager = RedisManager()

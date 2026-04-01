@@ -5,8 +5,10 @@ import os
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
+import logging
 
 load_dotenv()
+logger = logging.getLogger("cropeye-chatbot")
 
 BASE_URL = os.getenv("BASE_URL", "https://cropeye-backend.up.railway.app/api")
 SOIL_API_URL = os.getenv("SOIL_API_URL", "https://main-cropeye.up.railway.app")
@@ -24,10 +26,27 @@ class APIService:
             follow_redirects=True)
    
     def _get_headers(self) -> Dict[str, str]:
-        return {
+        headers = {
             "Accept": "application/json",
             "Content-Type": "application/json"
         }
+        if self.auth_token:
+            token = str(self.auth_token).strip()
+            if token:
+                if token.lower().startswith("bearer "):
+                    headers["Authorization"] = token
+                else:
+                    headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    def _masked_token(self) -> str:
+        token = (self.auth_token or "").strip()
+        if not token:
+            return "missing"
+        normalized = token[7:] if token.lower().startswith("bearer ") else token
+        if len(normalized) <= 8:
+            return "***"
+        return f"{normalized[:4]}...{normalized[-4:]}"
   
     async def get_public_plots(self) -> Dict[str, Any]:
        
@@ -40,6 +59,123 @@ class APIService:
 
         except httpx.HTTPError as e:
             return {"error": f"Failed to fetch public plots: {str(e)}"}
+
+    async def get_manager_contact_details(self) -> Dict[str, Any]:
+        """Manager hierarchy + contacts from authenticated user (GET /users/contact-details/)."""
+        url = f"{BASE_URL}/users/contact-details/"
+        headers = self._get_headers()
+        has_auth = "Authorization" in headers
+        logger.info(
+            "[API SERVICE] manager contact-details url=%s auth_header=%s token=%s",
+            url,
+            has_auth,
+            self._masked_token(),
+        )
+        try:
+            response = await self.client.get(url, headers=headers)
+            response.raise_for_status()
+            payload = response.json()
+            summary = (
+                payload.get("summary")
+                if isinstance(payload, dict)
+                else {}
+            )
+            logger.info(
+                "[API SERVICE] manager contact-details success status=%s summary=%s",
+                response.status_code,
+                summary,
+            )
+            return payload if isinstance(payload, dict) else {}
+        except httpx.HTTPStatusError as e:
+            snippet = (e.response.text or "")[:400]
+            logger.error(
+                "[API SERVICE] manager contact-details HTTP error status=%s body=%s",
+                e.response.status_code,
+                snippet,
+            )
+            return {
+                "error": f"Failed to fetch manager contact details: HTTP {e.response.status_code}",
+                "status_code": e.response.status_code,
+                "response_body": snippet,
+            }
+        except httpx.RequestError as e:
+            logger.error(
+                "[API SERVICE] manager contact-details request failed type=%s detail=%r",
+                type(e).__name__,
+                e,
+            )
+            return {
+                "error": f"Failed to fetch manager contact details: {type(e).__name__}",
+                "exception_type": type(e).__name__,
+            }
+
+    async def get_field_officer_agro_stats(
+        self,
+        field_officer_id: Any,
+        end_date: Optional[str] = None,
+    ) -> Optional[Any]:
+        """
+        GET /field-officers/{id}/agroStats on EVENTS_API_URL (not main backend).
+        Same service as Swagger: events-cropeye.../field-officers/{id}/agroStats?end_date=...
+        """
+        if field_officer_id is None:
+            return None
+        fo_id = field_officer_id
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        url = f"{EVENTS_API_URL}/field-officers/{fo_id}/agroStats"
+        params = {"end_date": end_date}
+        headers = self._get_headers()
+        logger.info(
+            "[API SERVICE] field-officer agroStats → GET %s params=%s (fo_id=%s, auth=%s)",
+            url,
+            params,
+            fo_id,
+            bool(headers.get("Authorization")),
+        )
+        try:
+            response = await self.client.get(url, headers=headers, params=params)
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, dict):
+                preview = "dict(keys=%s)" % (list(payload.keys())[:12],)
+            elif isinstance(payload, list):
+                preview = "list(len=%s)" % (len(payload),)
+            else:
+                preview = type(payload).__name__
+            logger.info(
+                "[API SERVICE] field-officer agroStats ← success fo_id=%s status=%s payload=%s",
+                fo_id,
+                response.status_code,
+                preview,
+            )
+            return payload
+        except httpx.HTTPStatusError as e:
+            snippet = (e.response.text or "")[:300].replace("\n", " ")
+            logger.warning(
+                "[API SERVICE] field-officer agroStats ← FAILED fo_id=%s status=%s url=%s body_snippet=%r",
+                fo_id,
+                e.response.status_code,
+                url,
+                snippet,
+            )
+            return None
+        except httpx.RequestError as e:
+            logger.warning(
+                "[API SERVICE] field-officer agroStats ← network error fo_id=%s url=%s type=%s",
+                fo_id,
+                url,
+                type(e).__name__,
+            )
+            return None
+        except Exception as e:
+            logger.warning(
+                "[API SERVICE] field-officer agroStats ← error fo_id=%s url=%s err=%s",
+                fo_id,
+                url,
+                e,
+            )
+            return None
 
     # ==================================================
     # DASHBOARD APIs
