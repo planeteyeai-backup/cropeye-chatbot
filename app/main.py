@@ -19,7 +19,7 @@ from app.services.api_service import get_api_service, EVENTS_API_URL
 from app.services.farm_context_service import get_farm_context
 from app.memory.redis_manager import redis_manager
 from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang,
-    clean_text_for_tts  )
+    normalize_text_for_tts )
 import logging
 
 from app.field_officer.graph import field_officer_graph
@@ -1091,7 +1091,8 @@ async def voice_chat(request: VoiceChatRequest):
             final_response,
             request.language,
         )
-        speak_text = clean_text_for_tts(final_response)
+        # speak_text = clean_text_for_tts(final_response)
+        speak_text = normalize_text_for_tts(final_response, user_language)
 
         audio_base64_out = None
         if include_audio and speak_text:
@@ -1163,7 +1164,8 @@ async def voice_chat(request: VoiceChatRequest):
     )
 
     # speak_text = final_response
-    speak_text = clean_text_for_tts(final_response)
+    # speak_text = clean_text_for_tts(final_response)
+    speak_text = normalize_text_for_tts(final_response, user_language)
     audio_base64_out = None
 
     if include_audio and speak_text:
