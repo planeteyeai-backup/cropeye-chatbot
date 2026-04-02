@@ -926,7 +926,6 @@ async def chat(request: ChatRequest):
         "context": {
             "plot_id": request.plot_id,
             "user_id": request.user_id,
-            "auth_token": auth_token,
         },
         "analysis": None,
         "final_response": None
@@ -940,7 +939,11 @@ async def chat(request: ChatRequest):
             "language": result.get("user_language"),
             "intent": result.get("intent"),
             "entities": result.get("entities"),
-            "context": sanitize_farmer_context_for_api(result.get("context")),
+            "context": sanitize_farmer_context_for_api(
+                result.get("context"),
+                intent=result.get("intent"),
+                analysis=result.get("analysis"),
+            ),
             "analysis": result.get("analysis"),
             "response": result.get("final_response")
         }
@@ -988,7 +991,11 @@ async def chat(request: ChatRequest):
         "language": result.get("user_language"),
         "intent": result.get("intent"),
         "entities": result.get("entities"),
-        "context": sanitize_farmer_context_for_api(result.get("context")),
+        "context": sanitize_farmer_context_for_api(
+            result.get("context"),
+            intent=result.get("intent"),
+            analysis=result.get("analysis"),
+        ),
         "analysis": result.get("analysis"),
         "response": result.get("final_response")
     }
@@ -1056,7 +1063,6 @@ async def voice_chat(request: VoiceChatRequest):
         "context": {
             "plot_id": plot_id,
             "user_id": user_id,
-            "auth_token": auth_token,
         },
         "analysis": None,
         "final_response": None
@@ -1103,7 +1109,11 @@ async def voice_chat(request: VoiceChatRequest):
             "language": result.get("user_language"),
             "intent": result.get("intent"),
             "entities": result.get("entities"),
-            "context": sanitize_farmer_context_for_api(result.get("context")),
+            "context": sanitize_farmer_context_for_api(
+                result.get("context"),
+                intent=result.get("intent"),
+                analysis=result.get("analysis"),
+            ),
             "analysis": result.get("analysis"),
             "response": final_response,
             "speak_text": speak_text,
@@ -1175,7 +1185,11 @@ async def voice_chat(request: VoiceChatRequest):
         "language": result.get("user_language"),
         "intent": result.get("intent"),
         "entities": result.get("entities"),
-        "context": sanitize_farmer_context_for_api(result.get("context")),
+        "context": sanitize_farmer_context_for_api(
+            result.get("context"),
+            intent=result.get("intent"),
+            analysis=result.get("analysis"),
+        ),
         "analysis": result.get("analysis"),
         "response": final_response,
         "speak_text": speak_text,
