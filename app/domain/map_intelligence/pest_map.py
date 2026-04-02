@@ -9,8 +9,8 @@ class PestMap:
             return {}
 
         pixel = data.get("pixel_summary", {})
-        feature = data.get("features", [{}])[0]
-        properties = feature.get("properties", {})
+        # feature = data.get("features", [{}])[0]
+        # properties = feature.get("properties", {})
 
         return {
             "classification": {
@@ -19,7 +19,7 @@ class PestMap:
                 "fungi": pixel.get("fungi_affected_pixel_percentage"),
                 "soil_borne": pixel.get("SoilBorn_affected_pixel_percentage"),
             },
-            "map_layer": {
-                "tile_url": properties.get("tile_url")
-            }
+            # "map_layer": {
+            #     "tile_url": properties.get("tile_url")
+            # }
         }

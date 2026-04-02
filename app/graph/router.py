@@ -46,6 +46,16 @@ DASHBOARD_INTENTS = {
     "recovery_rate_check"
 }
 
+# Intents where the response LLM only needs plot_id — analysis + filtered cache carry the rest.
+# (Avoids sending crop_stage / plantation_date when they are not used for backend math or phrasing.)
+LLM_MINIMAL_CONTEXT_INTENTS = (
+    SOIL_MOISTURE_INTENTS
+    | MAP_INTENTS
+    | SOIL_ANALYSIS_INTENTS
+    | WEATHER_INTENTS
+    | CONTACT_USER_INTENTS
+)
+
 def router(state: dict) -> str:
     """
     Decide next agent based on intent only.

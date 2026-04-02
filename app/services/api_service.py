@@ -378,8 +378,8 @@ class APIService:
 
             data = response.json()
             pixel = data.get("pixel_summary", {})
-            feature = data.get("features", [{}])[0]
-            properties = feature.get("properties", {})
+            # feature = data.get("features", [{}])[0]
+            # properties = feature.get("properties", {})
 
             filtered = {
                 "pixel_summary": {
@@ -389,13 +389,13 @@ class APIService:
                     "excess_pixel_percentage": pixel.get("excess_pixel_percentage"),
                     "shallow_water_pixel_percentage": pixel.get("shallow_water_pixel_percentage"),
                 },
-                "features": [
-                    {
-                        "properties": {
-                            "tile_url": properties.get("tile_url")
-                        }
-                    }
-                ]
+                # "features": [
+                #     {
+                #         "properties": {
+                #             "tile_url": properties.get("tile_url")
+                #         }
+                #     }
+                # ]
             }
             return filtered
         except httpx.HTTPError as e:
@@ -418,8 +418,8 @@ class APIService:
             data = response.json()
         
             pixel = data.get("pixel_summary", {})
-            feature = data.get("features", [{}])[0]
-            properties = feature.get("properties", {})
+            # feature = data.get("features", [{}])[0]
+            # properties = feature.get("properties", {})
 
             filtered = {
                 "pixel_summary": {
@@ -429,13 +429,13 @@ class APIService:
                     "excellent_pixel_percentage": pixel.get("excellent_pixel_percentage"),
                     "excess_pixel_percentage": pixel.get("excess_pixel_percentage"),
                 },
-                "features": [
-                    {
-                        "properties": {
-                            "tile_url": properties.get("tile_url")
-                        }
-                    }
-                ]
+                # "features": [
+                #     {
+                #         "properties": {
+                #             "tile_url": properties.get("tile_url")
+                #         }
+                #     }
+                # ]
             }
             return filtered
         except httpx.HTTPError as e:
@@ -458,8 +458,8 @@ class APIService:
             response.raise_for_status()
             data = response.json()
             pixel = data.get("pixel_summary", {})
-            feature = data.get("features", [{}])[0]
-            properties = feature.get("properties", {})
+            # feature = data.get("features", [{}])[0]
+            # properties = feature.get("properties", {})
 
             filtered = {
                 "pixel_summary": {
@@ -468,13 +468,13 @@ class APIService:
                     "fungi_affected_pixel_percentage": pixel.get("fungi_affected_pixel_percentage"),
                     "SoilBorn_affected_pixel_percentage": pixel.get("SoilBorn_affected_pixel_percentage"),
                 },
-                "features": [
-                    {
-                        "properties": {
-                            "tile_url": properties.get("tile_url")
-                        }
-                    }
-                ]
+                # "features": [
+                #     {
+                #         "properties": {
+                #             "tile_url": properties.get("tile_url")
+                #         }
+                #     }
+                # ]
             }
             return filtered
 
@@ -501,8 +501,8 @@ class APIService:
             data = response.json()
 
             pixel = data.get("pixel_summary", {})
-            feature = data.get("features", [{}])[0]
-            properties = feature.get("properties", {})
+            # feature = data.get("features", [{}])[0]
+            # properties = feature.get("properties", {})
 
             filtered = {
                 "pixel_summary": {
@@ -511,13 +511,13 @@ class APIService:
                     "moderate_pixel_percentage": pixel.get("moderate_pixel_percentage"),
                     "healthy_pixel_percentage": pixel.get("healthy_pixel_percentage"),
                 },
-                "features": [
-                    {
-                        "properties": {
-                            "tile_url": properties.get("tile_url")
-                        }
-                    }
-                ]
+                # "features": [
+                #     {
+                #         "properties": {
+                #             "tile_url": properties.get("tile_url")
+                #         }
+                #     }
+                # ]
             }
             return filtered
 

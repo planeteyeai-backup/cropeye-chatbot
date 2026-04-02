@@ -6,6 +6,7 @@ import json
 from app.prompts.intent_prompt import INTENT_SYSTEM_PROMPT
 from app.prompts.response_prompt import RESPONSE_PROMPT
 from app.utils.cache_filter import filter_cache_by_intent
+from app.graph.router import LLM_MINIMAL_CONTEXT_INTENTS
 import time
 
 from langchain_core.messages import AIMessage
@@ -179,6 +180,12 @@ async def unified_agent(state: dict) -> dict:
                 }
                 context_str = json.dumps(minimal_context, indent=2, ensure_ascii=False)
                 print(f"CONTEXT SENT TO LLM: {context_str}")
+
+            elif response_intent in LLM_MINIMAL_CONTEXT_INTENTS:
+                context.pop("cached_data", None)
+                minimal_context = {"plot_id": context.get("plot_id")}
+                context_str = json.dumps(minimal_context, indent=2, ensure_ascii=False)
+                print(f"LLM CONTEXT (minimal): {context_str}")
 
             else:
                 minimal_context = {

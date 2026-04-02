@@ -14,6 +14,7 @@ import time
 # from app.config import llm
 
 from app.utils.timer import Timer
+from app.utils.response_context import sanitize_farmer_context_for_api
 from app.graph.graph import build_graph   
 from app.services.api_service import get_api_service, EVENTS_API_URL
 from app.services.farm_context_service import get_farm_context
@@ -939,7 +940,7 @@ async def chat(request: ChatRequest):
             "language": result.get("user_language"),
             "intent": result.get("intent"),
             "entities": result.get("entities"),
-            "context": result.get("context"),
+            "context": sanitize_farmer_context_for_api(result.get("context")),
             "analysis": result.get("analysis"),
             "response": result.get("final_response")
         }
@@ -987,7 +988,7 @@ async def chat(request: ChatRequest):
         "language": result.get("user_language"),
         "intent": result.get("intent"),
         "entities": result.get("entities"),
-        "context": result.get("context"),
+        "context": sanitize_farmer_context_for_api(result.get("context")),
         "analysis": result.get("analysis"),
         "response": result.get("final_response")
     }
@@ -1102,7 +1103,7 @@ async def voice_chat(request: VoiceChatRequest):
             "language": result.get("user_language"),
             "intent": result.get("intent"),
             "entities": result.get("entities"),
-            "context": result.get("context"),
+            "context": sanitize_farmer_context_for_api(result.get("context")),
             "analysis": result.get("analysis"),
             "response": final_response,
             "speak_text": speak_text,
@@ -1174,7 +1175,7 @@ async def voice_chat(request: VoiceChatRequest):
         "language": result.get("user_language"),
         "intent": result.get("intent"),
         "entities": result.get("entities"),
-        "context": result.get("context"),
+        "context": sanitize_farmer_context_for_api(result.get("context")),
         "analysis": result.get("analysis"),
         "response": final_response,
         "speak_text": speak_text,

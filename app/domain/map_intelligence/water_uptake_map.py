@@ -8,8 +8,8 @@ class WaterUptakeMap:
         if not data or "error" in data:
             return {}
         pixel = data.get("pixel_summary", {})
-        feature = data.get("features", [{}])[0]
-        properties = feature.get("properties", {})
+        # feature = data.get("features", [{}])[0]
+        # properties = feature.get("properties", {})
 
         return {
             "classification": {
@@ -19,7 +19,7 @@ class WaterUptakeMap:
                 "excellent": pixel.get("excellent_pixel_percentage"),
                 "excess": pixel.get("excess_pixel_percentage"),
             },
-            "map_layer": {
-                "tile_url": properties.get("tile_url")
-            }
+            # "map_layer": {
+            #     "tile_url": properties.get("tile_url")
+            # }
         }
