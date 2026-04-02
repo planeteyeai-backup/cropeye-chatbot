@@ -10,28 +10,77 @@ import os
 import tempfile
 import subprocess
 from gtts import gTTS
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Dict
 from faster_whisper import WhisperModel
 
-def clean_text_for_tts(text: str) -> str:
+SYMBOL_SPEAK: Dict[str, str] = {
+    "%": "percent",
+    ".": "point",
+    "°": "degree",
+    "/": "slash",
+    "-": "dash",
+    ":": "colon",
+    "+": "plus",
+    "=": "equals",
+    "#": "number",
+    "@": "at",
+    "&": "and",
+}
+
+# Optional language overrides (only where needed)
+LANG_PACK: Dict[str, Dict[str, str]] = {
+    "mr": {
+        "percent": "टक्के",
+        "point": "पूर्णविराम",
+    },
+    "hi": {
+        "percent": "प्रतिशत",
+        "point": "बिंदु",
+    }
+}
+
+# Digit maps
+DIGIT_MAPS: Dict[str, str] = {
+    "mr": "०१२३४५६७८९",
+    "hi": "०१२३४५६७८९",
+}
+
+def _tokenize(text: str):
+    return re.findall(r'\d+\.\d+|\d+|[%.,:/+\-#@=&]|[^\s]+', text)
+
+def _convert_digits(token: str, lang: str) -> str:
+    if lang in DIGIT_MAPS:
+        return token.translate(str.maketrans("0123456789", DIGIT_MAPS[lang]))
+    return token
+
+def _resolve_symbol(symbol: str, lang: str) -> str:
+    base = SYMBOL_SPEAK.get(symbol)
+    if not base:
+        return symbol
+    return LANG_PACK.get(lang, {}).get(base, base)
+
+def _normalize_token(token: str, lang: str) -> str:
+    # number (int or decimal)
+    if re.match(r'^\d+(\.\d+)?$', token):
+        return _convert_digits(token, lang)
+
+    # symbol
+    if token in SYMBOL_SPEAK:
+        return _resolve_symbol(token, lang)
+
+    return token
+
+def normalize_text_for_tts(text: str, lang: str = "en") -> str:
     if not text:
         return text
-    # Replace underscore (162_1 → 162 1)
-    text = text.replace("_", " ")
-    # Add spacing around numbers
-    text = re.sub(r'(\d+)', r' \1 ', text)
-    return text.strip()
 
-# USER_LANG_TO_GTTS = {
-#     "en": "en",
-#     "english": "en",
-#     "hi": "hi",
-#     "hindi": "hi",
-#     "mr": "mr",
-#     "marathi": "mr",
-#     "kn": "kn",
-#     "kannada": "kn",
-# }
+    text = text.replace("_", " ")
+
+    tokens = _tokenize(text)
+    normalized = [_normalize_token(t, lang) for t in tokens]
+
+    return " ".join(normalized)
+
 USER_LANG_TO_TTS = {
     "en": {"voice": "en-IN-NeerjaExpressiveNeural", "fallback_lang": "en"},
     "english": {"voice": "en-IN-NeerjaExpressiveNeural", "fallback_lang": "en"},
@@ -206,36 +255,6 @@ def transcribe_audio_base64(audio_base64: str, content_type: Optional[str] = Non
         print("❌ Base64 decode error:", e)
         return "", None
 
-# -----------------------------
-# Text → Speech (gTTS)
-# -----------------------------
-# def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
-#     """
-#     Convert text to speech using gTTS.
-#     Returns audio bytes (MP3) or None on failure.
-#     """
-
-#     debug("TTS started")
-
-#     if not text or not text.strip():
-#         debug("❌ TTS skipped: empty text")
-#         return None
-#     try:
-#         debug(f"Generating speech (lang={lang})")
-#         buf = io.BytesIO()
-#         tts = gTTS(text=text.strip(), lang=lang, slow=False)
-#         tts.write_to_fp(buf)
-
-#         debug("✅ TTS successful")
-#         return buf.getvalue()
-
-#     except Exception:
-#         debug(f"❌ TTS failed: {e}")
-#         return None
-
-# -----------------------------
-# Text → Speech (Edge neural TTS with gTTS fallback)
-# -----------------------------
 async def _text_to_speech_edge(text: str, voice: str) -> Optional[bytes]:
     communicate = edge_tts.Communicate(text=text.strip(), voice=voice)
     audio_chunks = []
