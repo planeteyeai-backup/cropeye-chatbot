@@ -14,13 +14,12 @@ import time
 # from app.config import llm
 
 from app.utils.timer import Timer
-from app.utils.response_context import sanitize_farmer_context_for_api
 from app.graph.graph import build_graph   
 from app.services.api_service import get_api_service, EVENTS_API_URL
 from app.services.farm_context_service import get_farm_context
 from app.memory.redis_manager import redis_manager
 from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang,
-    normalize_text_for_tts  )
+    normalize_text_for_tts )
 import logging
 
 from app.field_officer.graph import field_officer_graph
@@ -926,6 +925,7 @@ async def chat(request: ChatRequest):
         "context": {
             "plot_id": request.plot_id,
             "user_id": request.user_id,
+            "auth_token": auth_token,
         },
         "analysis": None,
         "final_response": None
@@ -939,11 +939,7 @@ async def chat(request: ChatRequest):
             "language": result.get("user_language"),
             "intent": result.get("intent"),
             "entities": result.get("entities"),
-            "context": sanitize_farmer_context_for_api(
-                result.get("context"),
-                intent=result.get("intent"),
-                analysis=result.get("analysis"),
-            ),
+            "context": result.get("context"),
             "analysis": result.get("analysis"),
             "response": result.get("final_response")
         }
@@ -991,11 +987,7 @@ async def chat(request: ChatRequest):
         "language": result.get("user_language"),
         "intent": result.get("intent"),
         "entities": result.get("entities"),
-        "context": sanitize_farmer_context_for_api(
-            result.get("context"),
-            intent=result.get("intent"),
-            analysis=result.get("analysis"),
-        ),
+        "context": result.get("context"),
         "analysis": result.get("analysis"),
         "response": result.get("final_response")
     }
@@ -1063,6 +1055,7 @@ async def voice_chat(request: VoiceChatRequest):
         "context": {
             "plot_id": plot_id,
             "user_id": user_id,
+            "auth_token": auth_token,
         },
         "analysis": None,
         "final_response": None
@@ -1110,11 +1103,7 @@ async def voice_chat(request: VoiceChatRequest):
             "language": result.get("user_language"),
             "intent": result.get("intent"),
             "entities": result.get("entities"),
-            "context": sanitize_farmer_context_for_api(
-                result.get("context"),
-                intent=result.get("intent"),
-                analysis=result.get("analysis"),
-            ),
+            "context": result.get("context"),
             "analysis": result.get("analysis"),
             "response": final_response,
             "speak_text": speak_text,
@@ -1187,11 +1176,7 @@ async def voice_chat(request: VoiceChatRequest):
         "language": result.get("user_language"),
         "intent": result.get("intent"),
         "entities": result.get("entities"),
-        "context": sanitize_farmer_context_for_api(
-            result.get("context"),
-            intent=result.get("intent"),
-            analysis=result.get("analysis"),
-        ),
+        "context": result.get("context"),
         "analysis": result.get("analysis"),
         "response": final_response,
         "speak_text": speak_text,
@@ -1819,5 +1804,3 @@ def health_check():
 
 # if __name__ == "__main__":
 #     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)
-
-
