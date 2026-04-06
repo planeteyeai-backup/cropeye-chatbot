@@ -223,20 +223,17 @@ class APIService:
             end_date = datetime.now().strftime("%Y-%m-%d")
         cache_key = f"agro_stats_{plot_id}_{end_date}"
         try:
-            url = f"{EVENTS_API_URL}/plots/agroStats"
+            url = f"{EVENTS_API_URL}/plots/{plot_id}/agroStats"
             response = await self.client.get(
                 url,
-                params={
-                    "plot_name": plot_id,
-                    "end_date": end_date
-                },
+                params={"end_date": end_date},
                 headers=self._get_headers()
             )
             response.raise_for_status()
             data = response.json()
-            if plot_id in data:
+            if isinstance(data, dict) and plot_id in data:
                 data = data[plot_id]
-            else:
+            elif not isinstance(data, dict):
                 return {"error": "Plot not found in agro stats"}
 
             return data

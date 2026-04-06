@@ -19,7 +19,7 @@ from app.services.api_service import get_api_service, EVENTS_API_URL
 from app.services.farm_context_service import get_farm_context
 from app.memory.redis_manager import redis_manager
 from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang,
-    clean_text_for_tts  )
+    normalize_text_for_tts )
 import logging
 
 from app.field_officer.graph import field_officer_graph
@@ -80,6 +80,23 @@ class ManagerChatRequest(BaseModel):
     message: str
     plot_id: str
 
+def _is_farmer_general_message(message: str) -> bool:
+    message_lower = (message or "").lower().strip()
+    if not message_lower:
+        return False
+
+    simple_greetings = {
+        "hi", "hello", "hey", "namaste", "नमस्ते", "thanks", "thank you", "bye",
+        "goodbye", "ok", "okay", "yes", "no", "hmm", "help", "who are you", "how are you", "how are you doing"
+    }
+    return message_lower in simple_greetings or (
+        len(message_lower.split()) <= 2
+        and any(
+            word in message_lower
+            for word in ["hi", "hello", "hey", "thanks", "bye", "how are you", "how are you doing"]
+        )
+    )
+
 def _extract_user_id_from_token(token: str) -> Optional[int]:
     """
     Extract `user_id` claim from JWT without verifying signature.
@@ -112,7 +129,9 @@ class VoiceChatRequest(BaseModel):
     user_id: Optional[int] = None
     plot_id: Optional[str] = None
     auth_token: Optional[str] = None
-    include_audio: Optional[bool] = True 
+    include_audio: Optional[bool] = True
+    # Frontend chat language: mr | hi | en (same as /chat/farmer)
+    language: Optional[str] = None
 
 @app.on_event("startup")
 async def preload_public_plots():
@@ -863,14 +882,7 @@ async def chat(request: ChatRequest):
     plot_id = request.plot_id 
     plot_id = str(plot_id)
 
-    message_lower = request.message.lower().strip()
-    simple_greetings = {
-        "hi", "hello", "hey", "namaste", "नमस्ते", "thanks", "thank you", "bye", 
-        "goodbye", "ok", "okay", "yes", "no", "hmm", "help", "who are you", "how are you", "how are you doing"
-    }
-    is_simple_greeting = message_lower in simple_greetings or (
-        len(message_lower.split()) <= 2 and any(word in message_lower for word in ["hi", "hello", "hey", "thanks", "bye", "how are you", "how are you doing"])
-    )
+    is_simple_greeting = _is_farmer_general_message(request.message)
     thread_id = f"{user_id}_{plot_id}"
     config = {
         "configurable": {
@@ -918,6 +930,19 @@ async def chat(request: ChatRequest):
         "analysis": None,
         "final_response": None
     }
+
+    # Early general-intent short-circuit (same intent-first flow as field-officer):
+    # skip farm-context/cache/domain pipeline for obvious greetings/chitchat.
+    if is_simple_greeting:
+        result = await graph.ainvoke(state, config)
+        return {
+            "language": result.get("user_language"),
+            "intent": result.get("intent"),
+            "entities": result.get("entities"),
+            "context": result.get("context"),
+            "analysis": result.get("analysis"),
+            "response": result.get("final_response")
+        }
 
     farm_context = redis_manager.get_farm_context(plot_id)
     timer.step("farm context fetch")
@@ -980,18 +1005,13 @@ async def voice_chat(request: VoiceChatRequest):
     plot_id = str(request.plot_id)
     include_audio = request.include_audio is not False
 
+    # Frontend performs STT. Backend accepts only transcribed text for this endpoint.
     user_message = (request.message or "").strip()
-
-    detected_lang = None
-    if not user_message and request.audio_base64:
-        transcribed, detected_lang = transcribe_audio_base64(
-            request.audio_base64, request.content_type
-        )
-        user_message = (transcribed or "").strip()
+    user_message = " ".join(user_message.split())
 
     if not user_message:
-        tts_lang = "en"
-        speak_text = VOICE_ERROR_COULDNT_HEAR
+        tts_lang = get_tts_lang(request.language, VOICE_ERROR_COULDNT_HEAR, request.language)
+        speak_text = "No transcribed text received from frontend. Please send message text."
 
         audio_base64_out = None
         if include_audio:
@@ -1004,7 +1024,7 @@ async def voice_chat(request: VoiceChatRequest):
             "speak_text": speak_text,
             "audio_base64": audio_base64_out,
             "transcribed": None,
-            "error": "voice_input_failed",
+            "error": "text_input_required",
         }
 
     thread_id = f"{user_id}_{plot_id}"
@@ -1041,6 +1061,57 @@ async def voice_chat(request: VoiceChatRequest):
         "final_response": None
     }
 
+    # Keep voice behavior aligned with /chat/farmer for general greetings.
+    if _is_farmer_general_message(user_message):
+        try:
+            result = await graph.ainvoke(state, config)
+        except Exception:
+            logger.exception("voicebot/farmer: graph.ainvoke failed in general-intent short-circuit")
+            speak_text = VOICE_ERROR_CHATBOT
+            tts_lang = get_tts_lang(request.language, speak_text, request.language)
+
+            audio_base64_out = None
+            if include_audio:
+                audio_bytes = await text_to_speech(speak_text, tts_lang)
+                audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+            return {
+                "language": tts_lang,
+                "response": speak_text,
+                "speak_text": speak_text,
+                "audio_base64": audio_base64_out,
+                "transcribed": user_message,
+                "error": "chatbot_error",
+            }
+
+        final_response = result.get("final_response") or ""
+        user_language = result.get("user_language")
+        tts_lang = get_tts_lang(
+            user_language,
+            final_response,
+            request.language,
+        )
+        # speak_text = clean_text_for_tts(final_response)
+        speak_text = normalize_text_for_tts(final_response, user_language)
+
+        audio_base64_out = None
+        if include_audio and speak_text:
+            audio_bytes = await text_to_speech(speak_text, tts_lang)
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8") if audio_bytes else None
+
+        return {
+            "language": result.get("user_language"),
+            "intent": result.get("intent"),
+            "entities": result.get("entities"),
+            "context": result.get("context"),
+            "analysis": result.get("analysis"),
+            "response": final_response,
+            "speak_text": speak_text,
+            "audio_base64": audio_base64_out,
+            "transcribed": user_message,
+            "error": None,
+        }
+
     farm_context = redis_manager.get_farm_context(plot_id)
     if not farm_context:
         return {"error": "Farm context not initialized. Please run /initialize-plot first."}
@@ -1064,8 +1135,11 @@ async def voice_chat(request: VoiceChatRequest):
         result = await graph.ainvoke(state, config)
 
     except Exception:
+        # HTTP stays 200 but JSON carries error; TTS below is the short fallback phrase.
+        # Log real cause—router/TTS logs alone look like "success" while this branch ran.
+        logger.exception("voicebot/farmer: graph.ainvoke failed after request accepted")
         speak_text = VOICE_ERROR_CHATBOT
-        tts_lang = "en"
+        tts_lang = get_tts_lang(request.language, speak_text, request.language)
 
         audio_base64_out = None
         if include_audio:
@@ -1083,11 +1157,15 @@ async def voice_chat(request: VoiceChatRequest):
 
     final_response = result.get("final_response") or ""
     user_language = result.get("user_language")
-    # tts_lang = get_tts_lang(user_language)
-    tts_lang = get_tts_lang(detected_lang or user_language)
+    tts_lang = get_tts_lang(
+        user_language,
+        final_response,
+        request.language,
+    )
 
     # speak_text = final_response
-    speak_text = clean_text_for_tts(final_response)
+    # speak_text = clean_text_for_tts(final_response)
+    speak_text = normalize_text_for_tts(final_response, user_language)
     audio_base64_out = None
 
     if include_audio and speak_text:
@@ -1103,7 +1181,7 @@ async def voice_chat(request: VoiceChatRequest):
         "response": final_response,
         "speak_text": speak_text,
         "audio_base64": audio_base64_out,
-        "transcribed": user_message if request.audio_base64 else None,
+        "transcribed": user_message,
         "error": None,
     }
 
@@ -1726,5 +1804,4 @@ def health_check():
 
 # if __name__ == "__main__":
 #     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)
-
 

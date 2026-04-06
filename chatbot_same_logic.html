@@ -47,6 +47,7 @@
         <select id="chatLang">
           <option value="mr">मराठी</option>
           <option value="hi">हिंदी</option>
+          <option value="kn">ಕನ್ನಡ</option>
           <option value="en">English</option>
         </select>
         <input id="plotId" placeholder="plot id" />
@@ -80,6 +81,7 @@
           <select id="reportLang">
             <option value="mr">मराठी</option>
             <option value="hi">हिंदी</option>
+            <option value="kn">ಕನ್ನಡ</option>
             <option value="en">English</option>
           </select>
           <button id="regenBtn">Regenerate</button>
@@ -237,6 +239,7 @@
           voices.find(v => v.lang === "mr-IN") ||
           voices.find(v => v.lang.startsWith("mr-")) ||
           voices.find(v => v.lang === "hi-IN") ||
+          voices.find(v => v.lang === "kn-IN") ||
           voices.find(v => v.lang.includes("-IN"));
         if (voice) {
           utterance.voice = voice;
@@ -395,9 +398,8 @@
         try { recognition.abort(); } catch (_) {}
         recognition = null;
       }
-      const langMap = { mr: "mr-IN", hi: "hi-IN", en: "en-US" };
+      const langMap = { mr: "mr-IN", hi: "hi-IN", kn: "kn-IN", en: "en-US" };
       recognition = new SR();
-      // false releases the mic sooner after you stop speaking; avoids overlap with TTS playback.
       recognition.continuous = false;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;

@@ -1,7 +1,4 @@
-"""
-CropEye VoiceBot: Speech-to-Text (STT) and Text-to-Speech (TTS).
-Treats transcribed text exactly as typed input; no modification of intent or meaning.
-"""
+
 import edge_tts
 import base64
 import re
@@ -10,22 +7,9 @@ import os
 import tempfile
 import subprocess
 from gtts import gTTS
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Dict
 from faster_whisper import WhisperModel
 
-# def clean_text_for_tts(text: str) -> str:
-#     if not text:
-#         return text
-#     # Replace underscore (162_1 → 162 1)
-#     text = text.replace("_", " ")
-#     # Add spacing around numbers
-#     text = re.sub(r'(\d+)', r' \1 ', text)
-#     return text.strip()
-# -----------------------------
-# TEXT NORMALIZATION (INLINE - INDUSTRY STYLE)
-# -----------------------------
-import re
-from typing import Dict
 
 # Universal symbol mapping (fallback for ALL languages)
 SYMBOL_SPEAK: Dict[str, str] = {
@@ -118,12 +102,7 @@ def get_tts_lang(
     response_text: Optional[str] = None,
     ui_language: Optional[str] = None,
 ) -> str:
-    """
-    Resolve Edge-TTS voice.
-    - ui_language: chat language from frontend (mr/hi/en) — highest priority.
-    - If graph says \"english\" but final_response is Devanagari, do not use English voice
-      (common LLM/state mismatch for farmer Marathi answers).
-    """
+   
     ui_key = (ui_language or "").strip().lower()
     if ui_key in USER_LANG_TO_TTS:
         return USER_LANG_TO_TTS[ui_key]["voice"]
@@ -167,9 +146,7 @@ def _resolve_tts_settings(lang_or_voice: Optional[str]) -> dict:
 # FFmpeg audio conversion
 # -----------------------------
 def convert_to_wav(input_path: str, output_path: str):
-    """
-    Convert any audio format to Whisper-safe WAV
-    """
+
     subprocess.run(
         [
             "ffmpeg",
@@ -185,11 +162,6 @@ def convert_to_wav(input_path: str, output_path: str):
 
 
 def transcribe_audio(audio_bytes: bytes, content_type: Optional[str] = None) -> Tuple[str, Optional[str]]:
-    """
-    Transcribe audio to text using faster-whisper.
-    Returns (transcribed_text, detected_language_code or None).
-    Empty or whitespace-only text is treated as unclear input.
-    """
 
     debug("STT started")
 
@@ -270,36 +242,7 @@ def transcribe_audio_base64(audio_base64: str, content_type: Optional[str] = Non
         print("❌ Base64 decode error:", e)
         return "", None
 
-# -----------------------------
-# Text → Speech (gTTS)
-# -----------------------------
-# def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
-#     """
-#     Convert text to speech using gTTS.
-#     Returns audio bytes (MP3) or None on failure.
-#     """
 
-#     debug("TTS started")
-
-#     if not text or not text.strip():
-#         debug("❌ TTS skipped: empty text")
-#         return None
-#     try:
-#         debug(f"Generating speech (lang={lang})")
-#         buf = io.BytesIO()
-#         tts = gTTS(text=text.strip(), lang=lang, slow=False)
-#         tts.write_to_fp(buf)
-
-#         debug("✅ TTS successful")
-#         return buf.getvalue()
-
-#     except Exception:
-#         debug(f"❌ TTS failed: {e}")
-#         return None
-
-# -----------------------------
-# Text → Speech (Edge neural TTS with gTTS fallback)
-# -----------------------------
 async def _text_to_speech_edge(text: str, voice: str) -> Optional[bytes]:
     communicate = edge_tts.Communicate(text=text.strip(), voice=voice)
     audio_chunks = []
@@ -322,11 +265,7 @@ def _text_to_speech_gtts(text: str, lang: str) -> Optional[bytes]:
 
 
 async def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
-    """
-    Convert text to speech using a neural Indian voice when available.
-    Returns audio bytes (MP3) or None on failure.
-    """
-
+  
     debug("TTS started")
 
     if not text or not text.strip():
@@ -350,4 +289,3 @@ async def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
         return None
 
 
-############################
