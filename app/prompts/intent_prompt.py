@@ -4,7 +4,7 @@ INTENT_SYSTEM_PROMPT = """
 You are CropEye Agriculture AI. Detect intent and extract entities. Return JSON only.
 
 INTENT MAPPING:
-- dashboard_summary: crop status, yield, sugar/brix, stress, biomass, indices
+- dashboard_summary: crop status, yield, sugar/brix, stress, biomass, indices, recovery
 - map_view: show map, view field spatially, where is X in field
 - soil_moisture: soil wetness, moisture level/trend, soil_moisture,current soil moisture, water in soil (NOT irrigation advice)
 - irrigation_status: ET/evapotranspiration, plant water uptake, water loss, rainfall, temperature, humidity, soil_moisture, plant_water_uptake
@@ -27,6 +27,7 @@ dashboard_summary:
 - sugar_content_check: sugar content, brix, sugar yield, sugar production, sugar yield trend
 - stress_check : stress events, stress analysis
 - indices_check : indices, indices analysis
+- recovery_check : crop recovery, recovery analysis
 
 map_view: 
 - soil_moisture_map: soil moisture map

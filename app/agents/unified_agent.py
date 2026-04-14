@@ -1,7 +1,7 @@
 # unified_agent.py
 from app.utils.json_utils import safe_json
-# from app.config import llm
-from app.config import call_llm 
+from app.config import call_intent_llm, call_response_llm
+# from app.config import call_llm 
 import json
 from app.prompts.intent_prompt import INTENT_SYSTEM_PROMPT
 from app.prompts.response_prompt import RESPONSE_PROMPT
@@ -12,11 +12,7 @@ import time
 from langchain_core.messages import AIMessage
 
 async def unified_agent(state: dict) -> dict:
-    """
-    Unified agent that handles both intent detection and response generation.
-    - If intent is not set: performs intent detection and entity extraction
-    - If intent is already set: generates final response
-    """
+    
     messages = state["messages"]
     history_text = ""
     for m in messages[:-1]: 
@@ -91,7 +87,8 @@ async def unified_agent(state: dict) -> dict:
         try:
             start = time.perf_counter()
             # response = await call_llm(intent_prompt)
-            content = await call_llm(intent_prompt)
+            # content = await call_llm(intent_prompt)
+            content = await call_intent_llm(intent_prompt)
             print(f"⏱ Intent LLM time: {time.perf_counter() - start:.3f}s")
    
             # content = ""
@@ -211,7 +208,8 @@ async def unified_agent(state: dict) -> dict:
         print("PROMPT LENGTH:", len(response_prompt))
         start = time.perf_counter()
         # response = await call_llm(response_prompt)
-        content = await call_llm(response_prompt)
+        # content = await call_llm(response_prompt)
+        content = await call_response_llm(response_prompt)
         print(f"⏱ LLM call took {time.perf_counter()-start:.3f}s")
         # content = ""
         # if hasattr(response, 'content'):

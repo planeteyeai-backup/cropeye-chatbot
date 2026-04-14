@@ -14,9 +14,9 @@ class SoilMoistureMap:
         pixel = data.get("pixel_summary", {})
         # features = data.get("features", [])
 
-        if not features:
-            print("[SOIL MOISTURE MAP] No features found")
-            return {}
+        # if not features:
+        #     print("[SOIL MOISTURE MAP] No features found")
+        #     return {}
 
         # feature = features[0]
         # properties = feature.get("properties", {})

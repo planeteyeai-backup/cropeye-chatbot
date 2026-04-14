@@ -1,44 +1,93 @@
 
-# from langchain_google_genai import ChatGoogleGenerativeAI
-# import os
-# from dotenv import load_dotenv
-# import warnings
-
-# load_dotenv()
-
-# gemini_api_key = os.getenv("GEMINI_API_KEY")
-
-# llm = ChatGoogleGenerativeAI(
-#     model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-#     api_key=gemini_api_key,
-#     temperature=float(os.getenv("GEMINI_TEMPERATURE", 0))
-# )
-
 # app/config.py
 
-from google import genai
+
 import os
-import asyncio
+import httpx
 from dotenv import load_dotenv
 
 load_dotenv()
 
-client = genai.Client(
-    api_key=os.getenv("GEMINI_API_KEY")
+# ------------------------------
+# HF CONFIG
+# ------------------------------
+HF_TOKEN = os.getenv("HF_TOKEN")
+HF_CHAT_COMPLETIONS_URL = os.getenv(
+    "HF_CHAT_COMPLETIONS_URL",
+    "https://router.huggingface.co/v1/chat/completions",
 )
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+QWEN_INTENT_MODEL = os.getenv("QWEN_INTENT_MODEL", "Qwen/Qwen3-235B-A22B")
+LLAMA_RESPONSE_MODEL = os.getenv(
+    "LLAMA_RESPONSE_MODEL",
+    "meta-llama/Meta-Llama-3.1-8B-Instruct",
+)
 
 
-async def call_llm(prompt: str):
-    loop = asyncio.get_event_loop()
+def _require_hf_token() -> str:
+    if not HF_TOKEN:
+        raise RuntimeError("HF_TOKEN is missing.")
+    return HF_TOKEN
 
-    response = await loop.run_in_executor(
-        None,
-        lambda: client.models.generate_content(
-            model=MODEL,
-            contents=prompt
-        )
-    )
 
-    return response.text
+# ------------------------------
+# INTENT MODEL (API — Qwen)
+# ------------------------------
+async def call_intent_llm(prompt: str) -> str:
+    token = _require_hf_token()
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+
+    payload = {
+        "model": QWEN_INTENT_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": float(os.getenv("QWEN_TEMPERATURE", "0")),
+    }
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        response = await client.post(HF_CHAT_COMPLETIONS_URL, headers=headers, json=payload)
+        response.raise_for_status()
+        data = response.json()
+
+    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+
+    if not content.strip():
+        raise RuntimeError("Intent response empty")
+
+    return content.strip()
+
+# ------------------------------
+# RESPONSE MODEL (API — Llama 3.1 8B Instruct)
+# ------------------------------
+async def call_response_llm(prompt: str) -> str:
+    token = _require_hf_token()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": LLAMA_RESPONSE_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": float(os.getenv("LLAMA_TEMPERATURE", "0.2")),
+        "max_tokens": int(os.getenv("LLAMA_MAX_TOKENS", "1024")),
+    }
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        response = await client.post(HF_CHAT_COMPLETIONS_URL, headers=headers, json=payload)
+        response.raise_for_status()
+        data = response.json()
+
+    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Llama response was empty or invalid.")
+    return content.strip()
+
+
+# ------------------------------
+# DEFAULT WRAPPER
+# ------------------------------
+async def call_llm(prompt: str) -> str:
+    return await call_response_llm(prompt)
