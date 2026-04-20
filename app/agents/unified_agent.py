@@ -198,11 +198,18 @@ async def unified_agent(state: dict) -> dict:
         except Exception:
             context_str = str(context)
     
-    response_prompt = f"""{RESPONSE_PROMPT}
-        User message: "{user_message}"
-        context: {context_str}
-        analysis: {analysis_str}
-        """
+    # response_prompt = f"""{RESPONSE_PROMPT}
+    #     User message: "{user_message}"
+    #     context: {context_str}
+    #     analysis: {analysis_str}
+    #     """
+    response_prompt = RESPONSE_PROMPT.format(
+        intent=response_intent,
+        language=language,
+        context=context_str,
+        analysis=analysis_str,
+        user_message=user_message
+    )
     
     try:
         print("PROMPT LENGTH:", len(response_prompt))

@@ -736,7 +736,7 @@ import logging
 load_dotenv()
 logger = logging.getLogger("cropeye-chatbot")
 
-BASE_URL = os.getenv("BASE_URL", "https://cropeye-backend.up.railway.app/api")
+BASE_URL = os.getenv("BASE_URL", "https://cropeye-backendd.up.railway.app/api")
 SOIL_API_URL = os.getenv("SOIL_API_URL", "https://main-cropeye.up.railway.app")
 PLOT_API_URL = os.getenv("PLOT_API_URL", "https://admin-cropeye.up.railway.app")
 EVENTS_API_URL = os.getenv("EVENTS_API_URL", "https://events-cropeye.up.railway.app")

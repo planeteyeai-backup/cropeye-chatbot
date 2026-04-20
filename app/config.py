@@ -17,7 +17,8 @@ HF_CHAT_COMPLETIONS_URL = os.getenv(
     "https://router.huggingface.co/v1/chat/completions",
 )
 
-QWEN_INTENT_MODEL = os.getenv("QWEN_INTENT_MODEL", "Qwen/Qwen3-235B-A22B")
+# QWEN_INTENT_MODEL = os.getenv("QWEN_INTENT_MODEL", "Qwen/Qwen3-235B-A22B")
+QWEN_INTENT_MODEL = os.getenv("QWEN_INTENT_MODEL", "Qwen/Qwen2.5-3B-Instruct")
 LLAMA_RESPONSE_MODEL = os.getenv(
     "LLAMA_RESPONSE_MODEL",
     "meta-llama/Meta-Llama-3.1-8B-Instruct",
