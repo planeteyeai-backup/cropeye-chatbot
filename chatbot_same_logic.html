@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CropEye Chatbot - Same Logic</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f6f8fb; margin: 0; padding: 20px; }
+    .app { max-width: 900px; margin: 0 auto; background: #fff; border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.12); overflow: hidden; }
+    .header { padding: 14px; background: linear-gradient(90deg, #16a34a, #10b981); color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .header h2 { margin: 0; font-size: 18px; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+    select, button, input { padding: 8px 10px; border-radius: 8px; border: 1px solid #d1d5db; font-size: 14px; }
+    button { cursor: pointer; background: #fff; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .test-bar { padding: 10px 14px; border-bottom: 1px solid #e5e7eb; background: #f3f4f6; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .test-bar small { color: #4b5563; }
+    .status { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e7eb; }
+    .warn { background: #fffbeb; color: #92400e; }
+    .ok { background: #ecfdf5; color: #065f46; }
+    .chat { height: 420px; overflow-y: auto; padding: 16px; background: #f9fafb; }
+    .row { margin-bottom: 10px; display: flex; }
+    .user { justify-content: flex-end; }
+    .bot { justify-content: flex-start; }
+    .bubble { max-width: 75%; padding: 10px 12px; border-radius: 12px; line-height: 1.4; white-space: pre-wrap; }
+    .user .bubble { background: #16a34a; color: #fff; border-bottom-right-radius: 4px; }
+    .bot .bubble { background: #fff; color: #111827; border: 1px solid #e5e7eb; border-bottom-left-radius: 4px; }
+    .footer { padding: 12px; border-top: 1px solid #e5e7eb; background: #fff; display: flex; gap: 8px; align-items: center; }
+    .footer input { flex: 1; }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; padding: 16px; }
+    .modal.show { display: flex; }
+    .modal-card { background: #fff; width: min(920px, 96vw); max-height: 88vh; border-radius: 14px; display: flex; flex-direction: column; }
+    .modal-head { padding: 12px; border-bottom: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .modal-body { padding: 14px; overflow: auto; white-space: pre-wrap; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="header">
+      <h2>CropEye Assistant</h2>
+      <div class="controls">
+        <select id="role">
+          <option value="farmer">farmer</option>
+          <option value="fieldofficer">fieldofficer</option>
+          <option value="manager">manager</option>
+        </select>
+        <select id="chatLang">
+          <option value="mr">मराठी</option>
+          <option value="hi">हिंदी</option>
+          <option value="kn">ಕನ್ನಡ</option>
+          <option value="en">English</option>
+        </select>
+        <input id="plotId" placeholder="plot id" />
+        <button id="initBtn">Initialize Plot</button>
+        <button id="reportBtn">Generate Report</button>
+      </div>
+    </div>
+    <div class="test-bar">
+      <small>Testing helper:</small>
+      <input id="testPlotId" placeholder="Enter test plot id" />
+      <button id="useTestPlotBtn">Use This Plot ID</button>
+      <small id="testPlotState"></small>
+    </div>
+    <div id="status" class="status warn">Ready.</div>
+    <div id="chat" class="chat"></div>
+    <div class="footer">
+      <button id="micBtn">🎤</button>
+      <input id="msg" placeholder="Ask a question..." />
+      <button id="sendBtn">Send</button>
+      <button id="pauseBtn">Pause</button>
+      <button id="replayBtn">Replay</button>
+      <button id="clearBtn">Clear</button>
+    </div>
+  </div>
+
+  <div id="reportModal" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>Yield Improvement Report</strong>
+        <div style="display:flex; gap:8px;">
+          <select id="reportLang">
+            <option value="mr">मराठी</option>
+            <option value="hi">हिंदी</option>
+            <option value="kn">ಕನ್ನಡ</option>
+            <option value="en">English</option>
+          </select>
+          <button id="regenBtn">Regenerate</button>
+          <button id="downloadBtn">Download</button>
+          <button id="closeModalBtn">Close</button>
+        </div>
+      </div>
+      <div id="reportBody" class="modal-body">No report content yet.</div>
+    </div>
+  </div>
+
+  <script>
+    // const CHATBOT_API_URL = "https://cropeye-chatbot.up.railway.app";
+    const CHATBOT_API_URL = "http://localhost:8000";
+    let isInitialized = false;
+    let isInitializing = false;
+    let isLoading = false;
+    let isRecording = false;
+    let isPlayingAudio = false;
+    let isAudioPaused = false;
+    let recognition = null;
+    let backendAudio = null;
+    let lastBotMessage = "";
+    let reportText = "";
+    let availableVoices = [];
+    let testPlotId = null;
+
+    const roleEl = document.getElementById("role");
+    const langEl = document.getElementById("chatLang");
+    const plotEl = document.getElementById("plotId");
+    const msgEl = document.getElementById("msg");
+    const chatEl = document.getElementById("chat");
+    const statusEl = document.getElementById("status");
+    const reportLangEl = document.getElementById("reportLang");
+    const reportModalEl = document.getElementById("reportModal");
+    const reportBodyEl = document.getElementById("reportBody");
+    const testPlotIdEl = document.getElementById("testPlotId");
+    const testPlotStateEl = document.getElementById("testPlotState");
+
+    function getPlotId() {
+      return testPlotId || localStorage.getItem("plot_id") || localStorage.getItem("selectedPlot") || "";
+    }
+
+    function setStatus(text, ok = false) {
+      statusEl.textContent = text;
+      statusEl.className = "status " + (ok ? "ok" : "warn");
+    }
+
+    function addMessage(text, isUser) {
+      const row = document.createElement("div");
+      row.className = "row " + (isUser ? "user" : "bot");
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = text;
+      row.appendChild(bubble);
+      chatEl.appendChild(row);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    function getEndpoint(role) {
+      if (role === "farmer") return "/chat/farmer";
+      if (role === "fieldofficer") return "/chat/field_officer";
+      if (role === "manager") return "/chat/manager";
+      return "/chat/field_officer";
+    }
+
+    function getVoiceEndpoint(role) {
+      if (role === "farmer") return "/voicebot/farmer";
+      if (role === "fieldofficer") return "/voicebot/field-officer";
+      if (role === "manager") return "/voicebot/manager";
+      return "/voicebot/field-officer";
+    }
+
+    /** Stop Web Speech dictation and drop the mic before playing backend audio (avoids AGC/echo fights). */
+    function releaseDictationMic() {
+      if (recognition) {
+        try { recognition.abort(); } catch (_) {}
+        recognition = null;
+      }
+      isRecording = false;
+    }
+
+    function cleanTextForTTS(text) {
+      return text
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "$1")
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/^[\s]*[•\-\*]\s+/gm, "")
+        .replace(/\n{2,}/g, " ")
+        .replace(/\n/g, " ")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+    }
+
+    function playBackendAudio(audioBase64) {
+      try {
+        releaseDictationMic();
+        // Prevent overlapping TTS with backend audio
+        try { window.speechSynthesis?.cancel(); } catch (_) {}
+
+        // Backend should send raw base64, but handle possible data-URI prefixes/whitespace.
+        const cleanedBase64 = String(audioBase64 || "")
+          .trim()
+          .replace(/^data:audio\/[^;]+;base64,/, "")
+          .replace(/\s/g, "");
+
+        if (!cleanedBase64) throw new Error("Empty audio_base64");
+
+        const byteStr = atob(cleanedBase64);
+        const arr = new Uint8Array(byteStr.length);
+        for (let i = 0; i < byteStr.length; i++) arr[i] = byteStr.charCodeAt(i);
+
+        // MP3 is the expected output for edge-tts in this project.
+        const blob = new Blob([arr], { type: "audio/mpeg" });
+        const url = URL.createObjectURL(blob);
+
+        // Stop any previous backend audio immediately.
+        try { backendAudio?.pause(); } catch (_) {}
+        backendAudio = new Audio(url);
+        isPlayingAudio = true;
+
+        // Short delay so the browser can close the SpeechRecognition capture path before output starts.
+        setTimeout(() => {
+          if (!backendAudio) return;
+          backendAudio.play().catch((err) => {
+            console.warn("[Chatbot] Backend audio playback failed, fallback to TTS:", err);
+            isPlayingAudio = false;
+            backendAudio = null;
+            speakText(lastBotMessage);
+          });
+        }, 180);
+        backendAudio.addEventListener("ended", () => {
+          isPlayingAudio = false;
+          backendAudio = null;
+          URL.revokeObjectURL(url);
+        });
+      } catch (_) {
+        isPlayingAudio = false;
+        backendAudio = null;
+        console.warn("[Chatbot] Backend audio decode failed, fallback to TTS.");
+        speakText(lastBotMessage);
+      }
+    }
+
+    async function speakText(text) {
+      if (!("speechSynthesis" in window) || !text) return;
+      const cleaned = cleanTextForTTS(text);
+      if (!cleaned) return;
+      return new Promise((resolve) => {
+        window.speechSynthesis.cancel();
+        isAudioPaused = false;
+        const utterance = new SpeechSynthesisUtterance(cleaned);
+        const voices = availableVoices.length ? availableVoices : window.speechSynthesis.getVoices();
+        const voice =
+          voices.find(v => v.lang === "mr-IN") ||
+          voices.find(v => v.lang.startsWith("mr-")) ||
+          voices.find(v => v.lang === "hi-IN") ||
+          voices.find(v => v.lang === "kn-IN") ||
+          voices.find(v => v.lang.includes("-IN"));
+        if (voice) {
+          utterance.voice = voice;
+          utterance.lang = voice.lang;
+        } else {
+          utterance.lang = "mr-IN";
+        }
+        utterance.rate = 0.85;
+        utterance.pitch = 1.0;
+        utterance.volume = 1.0;
+        isPlayingAudio = true;
+        utterance.onend = () => { isPlayingAudio = false; isAudioPaused = false; resolve(); };
+        utterance.onerror = () => { isPlayingAudio = false; isAudioPaused = false; resolve(); };
+        setTimeout(() => window.speechSynthesis.speak(utterance), 100);
+      });
+    }
+
+    async function initializePlot() {
+      const role = roleEl.value;
+      const plotId = getPlotId();
+      if (role !== "farmer") {
+        isInitialized = true;
+        setStatus("Non-farmer role: initialization not required.", true);
+        return;
+      }
+      if (!plotId) {
+        isInitialized = true;
+        setStatus("No plot selected, fallback chat mode enabled.", false);
+        return;
+      }
+      isInitializing = true;
+      setStatus("Initializing plot...", false);
+      try {
+        const res = await fetch(`${CHATBOT_API_URL}/initialize-plot`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plot_id: plotId })
+        });
+        if (!res.ok) throw new Error(`Init API ${res.status}`);
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        isInitialized = true;
+        setStatus("Plot initialized. Ready.", true);
+      } catch (e) {
+        isInitialized = true;
+        setStatus(`Init failed, static fallback enabled: ${e.message}`, false);
+      } finally {
+        isInitializing = false;
+      }
+    }
+
+    async function sendTextMessageWithText(message) {
+      if (!message.trim() || isLoading) return;
+      addMessage(message, true);
+      isLoading = true;
+      try {
+        const role = roleEl.value;
+        const plotId = getPlotId();
+        const endpoint = getEndpoint(role);
+        const payload = { message };
+        if (role === "farmer") {
+          payload.language = langEl.value;
+          if (plotId) payload.plot_id = plotId;
+        } else {
+          if (plotId) payload.plot_id = plotId;
+          // optional user_id in original React logic
+        }
+
+        const res = await fetch(`${CHATBOT_API_URL}${endpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error(`Chat API ${res.status}`);
+        const rawData = await res.text();
+        let botText = "";
+        let parsed = null;
+        try {
+          parsed = JSON.parse(rawData);
+          if (role === "farmer" && parsed.status && parsed.status !== "ready") {
+            addMessage(parsed.message || "Plot data still loading. Please wait a moment...", false);
+            return;
+          }
+          botText = parsed.response || parsed.final_output || rawData || "No response received.";
+        } catch (_) {
+          botText = rawData.replace(/^"|"$/g, "") || "No response received.";
+        }
+
+        addMessage(botText, false);
+        lastBotMessage = botText;
+        await new Promise(r => setTimeout(r, 150));
+        if (parsed && parsed.audio_base64) {
+          playBackendAudio(parsed.audio_base64);
+        } else {
+          await speakText(botText);
+        }
+      } catch (e) {
+        addMessage(`API failed, fallback mode: ${e.message}`, false);
+      } finally {
+        isLoading = false;
+      }
+    }
+
+    async function sendVoiceMessageWithText(message) {
+      if (!message.trim() || isLoading) return;
+      addMessage(message, true);
+      releaseDictationMic();
+      await new Promise((r) => setTimeout(r, 220));
+      isLoading = true;
+      try {
+        const role = roleEl.value;
+        const plotId = getPlotId();
+        const endpoint = getVoiceEndpoint(role);
+        const payload = { message, include_audio: true, language: langEl.value };
+
+        if (plotId) payload.plot_id = plotId;
+
+        const res = await fetch(`${CHATBOT_API_URL}${endpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error(`Voice API ${res.status}`);
+
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        if (role === "farmer" && data.status && data.status !== "ready") {
+          addMessage(data.message || "Plot data still loading. Please wait a moment...", false);
+          return;
+        }
+
+        const botText = data.response || data.final_output || "No response received.";
+        addMessage(botText, false);
+        lastBotMessage = botText;
+        await new Promise((r) => setTimeout(r, 150));
+
+        if (data.audio_base64) {
+          playBackendAudio(data.audio_base64);
+        } else {
+          await speakText(botText);
+        }
+      } catch (e) {
+        addMessage(`Voice API failed: ${e.message}`, false);
+      } finally {
+        isLoading = false;
+      }
+    }
+
+    function startVoiceRecording() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        addMessage("Speech recognition not supported in this browser.", false);
+        return;
+      }
+      if (recognition) {
+        try { recognition.abort(); } catch (_) {}
+        recognition = null;
+      }
+      const langMap = { mr: "mr-IN", hi: "hi-IN", kn: "kn-IN", en: "en-US" };
+      recognition = new SR();
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      recognition.lang = langMap[langEl.value] || "mr-IN";
+
+      let finalTranscript = "";
+      let silenceTimer = null;
+      const clearTimer = () => { if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null; } };
+
+      recognition.onstart = () => { isRecording = true; msgEl.value = "Listening..."; };
+      recognition.onresult = (event) => {
+        clearTimer();
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) finalTranscript += event.results[i][0].transcript + " ";
+          else interim += event.results[i][0].transcript;
+        }
+        msgEl.value = finalTranscript + interim;
+        if (finalTranscript) silenceTimer = setTimeout(() => recognition.stop(), 2000);
+      };
+      recognition.onerror = (event) => {
+        clearTimer();
+        isRecording = false;
+        msgEl.value = "";
+        addMessage(`Voice error: ${event.error}`, false);
+        recognition = null;
+      };
+      recognition.onend = async () => {
+        clearTimer();
+        isRecording = false;
+        const inst = recognition;
+        recognition = null;
+        try { inst && inst.abort(); } catch (_) {}
+        const text = finalTranscript.trim();
+        msgEl.value = "";
+        await new Promise((r) => setTimeout(r, 200));
+        if (text) await sendVoiceMessageWithText(text);
+      };
+      try { recognition.start(); } catch (_) { isRecording = false; }
+    }
+
+    function stopVoiceRecording() {
+      if (recognition) {
+        try { recognition.stop(); } catch (_) {}
+      }
+      isRecording = false;
+    }
+
+    async function generateReport() {
+      const plotId = getPlotId();
+      if (!plotId) {
+        addMessage("Please select a plot first to generate a report.", false);
+        return;
+      }
+      reportModalEl.classList.add("show");
+      reportBodyEl.textContent = "Generating report...";
+      try {
+        const res = await fetch(`${CHATBOT_API_URL}/generate-report`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plot_id: plotId, language: reportLangEl.value }),
+        });
+        if (!res.ok) throw new Error(`Report API ${res.status}`);
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        reportText = data.report || "No report content available.";
+        reportBodyEl.textContent = reportText;
+      } catch (e) {
+        reportText = `Error generating report: ${e.message}`;
+        reportBodyEl.textContent = reportText;
+      }
+    }
+
+    function downloadReport() {
+      const plotId = getPlotId() || "plot";
+      const blob = new Blob([reportText], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `CropEye_Report_${plotId}_${new Date().toISOString().split("T")[0]}.txt`;
+      a.click();
+    }
+
+    document.getElementById("useTestPlotBtn").addEventListener("click", () => {
+      const value = testPlotIdEl.value.trim();
+      if (!value) {
+        testPlotStateEl.textContent = "Please enter a plot id.";
+        return;
+      }
+      testPlotId = value;
+      plotEl.value = value;
+      testPlotStateEl.textContent = `Using test plot id: ${value}`;
+      setStatus("Test plot id applied. You can initialize now.", true);
+    });
+
+    document.getElementById("initBtn").addEventListener("click", initializePlot);
+    document.getElementById("sendBtn").addEventListener("click", async () => {
+      if (!isInitialized && roleEl.value === "farmer" && !isInitializing) {
+        setStatus("Initialize plot first for farmer mode.", false);
+        return;
+      }
+      const text = msgEl.value.trim();
+      if (!text) return;
+      msgEl.value = "";
+      await sendTextMessageWithText(text);
+    });
+    msgEl.addEventListener("keypress", async (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        document.getElementById("sendBtn").click();
+      }
+    });
+    document.getElementById("micBtn").addEventListener("click", () => {
+      if (isRecording) stopVoiceRecording();
+      else startVoiceRecording();
+    });
+    document.getElementById("pauseBtn").addEventListener("click", () => {
+      if (backendAudio) backendAudio.pause();
+      window.speechSynthesis.cancel();
+      isPlayingAudio = false;
+      isAudioPaused = true;
+    });
+    document.getElementById("replayBtn").addEventListener("click", () => {
+      if (lastBotMessage) {
+        isAudioPaused = false;
+        speakText(lastBotMessage);
+      }
+    });
+    document.getElementById("clearBtn").addEventListener("click", () => {
+      chatEl.innerHTML = "";
+      msgEl.value = "";
+      lastBotMessage = "";
+      window.speechSynthesis.cancel();
+      if (backendAudio) backendAudio.pause();
+      isPlayingAudio = false;
+      isAudioPaused = false;
+    });
+    document.getElementById("reportBtn").addEventListener("click", generateReport);
+    document.getElementById("regenBtn").addEventListener("click", generateReport);
+    document.getElementById("closeModalBtn").addEventListener("click", () => reportModalEl.classList.remove("show"));
+    document.getElementById("downloadBtn").addEventListener("click", downloadReport);
+    reportModalEl.addEventListener("click", (e) => { if (e.target === reportModalEl) reportModalEl.classList.remove("show"); });
+
+    if ("speechSynthesis" in window) {
+      const load = () => { availableVoices = window.speechSynthesis.getVoices(); };
+      load();
+      window.speechSynthesis.onvoiceschanged = load;
+    }
+
+    // On load, prefill from test/localStorage (same behavior as chatbot.html fallback pattern)
+    const initialPlotId = getPlotId();
+    if (initialPlotId) {
+      plotEl.value = initialPlotId;
+      testPlotStateEl.textContent = `Found plot id: ${initialPlotId}`;
+    } else {
+      testPlotStateEl.textContent = "No plot id found in localStorage.";
+    }
+
+    addMessage("Welcome to CropEye assistant. Initialize plot for farmer mode, then ask questions.", false);
+    setStatus("Loaded. This demo mirrors your React logic (STT + backend audio + fallback TTS).", true);
+  </script>
+</body>
+</html>
