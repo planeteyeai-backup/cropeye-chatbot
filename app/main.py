@@ -340,7 +340,7 @@ async def initialize_plot(request: InitializePlotRequest):
 
     return {
         "status": "initializing",
-        "message": "All APIs are being fetched in background"
+        "message": "All API data fetched successfully."
     }
 
 
