@@ -11,6 +11,36 @@ import time
 
 from langchain_core.messages import AIMessage
 
+def _clean_llm_response(content: str) -> str:
+    """Remove prompt artifact labels that sometimes leak into model output."""
+    if not content:
+        return ""
+
+    cleaned_lines = []
+    skip_prefixes = (
+        "user message:",
+        "conversation history:",
+        "context:",
+        "analysis:",
+        "intent:",
+        "language:",
+    )
+
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            cleaned_lines.append(line)
+            continue
+        lowered = stripped.lower()
+        if any(lowered.startswith(prefix) for prefix in skip_prefixes):
+            continue
+        cleaned_lines.append(line)
+
+    cleaned = "\n".join(cleaned_lines).strip()
+
+    # If the model returned only labels/empty text after cleanup, fall back.
+    return cleaned or content.strip()
+
 async def unified_agent(state: dict) -> dict:
     
     messages = state["messages"]
@@ -143,6 +173,7 @@ async def unified_agent(state: dict) -> dict:
                 return state
     
     response_intent = existing_intent or state.get("intent", "general_explanation")
+    response_mode = (state.get("entities") or {}).get("response_mode")
 
     cached_data = context.get("cached_data")
 
@@ -210,6 +241,19 @@ async def unified_agent(state: dict) -> dict:
         analysis=analysis_str,
         user_message=user_message
     )
+    response_prompt += f"\nQuestion response mode: {response_mode or 'null'}"
+    response_prompt += (
+        "\nInstruction: Use 'Question response mode' as the primary answer style. "
+        "Do not default to generic summary when the mode is evaluation/impact/advice/comparison."
+    )
+    if history_text.strip():
+        response_prompt += f"\nConversation History:\n{history_text}"
+        history_lines = [line for line in history_text.splitlines() if line.strip()]
+        print(f"HISTORY SENT TO RESPONSE LLM: lines={len(history_lines)}")
+        print(f"HISTORY PREVIEW: {history_lines[-2:] if len(history_lines) >= 2 else history_lines}")
+    else:
+        print("HISTORY SENT TO RESPONSE LLM: lines=0")
+    print(f"QUESTION RESPONSE MODE: {response_mode}")
     
     try:
         print("PROMPT LENGTH:", len(response_prompt))
@@ -232,6 +276,7 @@ async def unified_agent(state: dict) -> dict:
         if content.startswith("```"):
             lines = content.split("\n")
             content = "\n".join([l for l in lines if not l.strip().startswith("```")])
+        content = _clean_llm_response(content)
         
         state["final_response"] = content.strip()
         state["messages"].append(

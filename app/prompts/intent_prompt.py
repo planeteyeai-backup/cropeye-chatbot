@@ -39,7 +39,24 @@ OUTPUT:
 {
  "intent": "intent_name",
  "entities": {
-   "query_type": null
+   "query_type": null,
+   "response_mode": null
  }
 }
+
+FOLLOW-UP RESOLUTION (applies in any user language):
+- Use conversation history + previous memory when the current message is short, referential, or underspecified.
+- If the user does not clearly introduce a new domain/topic, keep the previous intent.
+- Preserve prior entities (such as query_type) when the new turn does not replace them.
+- If the user asks for evaluation/decision/judgment about previously discussed data, keep the same intent and extract entities accordingly.
+- Change intent only when the user explicitly asks a different kind of farming task.
+
+RESPONSE MODE EXTRACTION (language-agnostic):
+- Also infer `response_mode` from user intent:
+  - `fact_lookup`: user asks for current value/facts/status
+  - `evaluation`: user asks whether something is suitable/safe/good/bad
+  - `impact`: user asks what will happen/effect/risk/consequence
+  - `advice`: user asks what to do/next action/recommendation
+  - `comparison`: user compares two options/periods/conditions
+- If unclear, set `response_mode` to null.
 """

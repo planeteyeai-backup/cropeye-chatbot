@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from app.domain.dashboard.indices import FieldIndices
 from app.field_officer.agents import (
@@ -146,15 +146,22 @@ async def intent_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     print("   query_type=", query_type)
     # print("   filters keys=", list(filters.keys()) if isinstance(filters, dict) else None)
 
-    state["intent"] = intent
-    state["user_language"] = language
-    state["entities"] = {
+    prev_entities = previous.get("entities", {}) if isinstance(previous, dict) else {}
+    new_entities = {
         "intent": intent,
         "language": language,
         "query_type": query_type,
         "filters": filters,
         "plot_id": state.get("context", {}).get("plot_id"),
     }
+
+    for key, value in prev_entities.items():
+        if not new_entities.get(key):
+            new_entities[key] = value
+
+    state["intent"] = intent
+    state["user_language"] = language
+    state["entities"] = new_entities
     state["conversation_state"] = {"intent": intent, "entities": state["entities"]}
     return state
 
@@ -879,6 +886,13 @@ async def response_agent(state: Dict[str, Any]) -> Dict[str, Any]:
     analysis_preview = analysis_json if len(analysis_json) <= preview_limit else analysis_json[:preview_limit] + " ... [truncated]"
     print("\n📦 Data goes to LLM:\n", analysis_preview)
 
+    history_text = ""
+    messages = state.get("messages", [])
+    if isinstance(messages, list):
+        for m in messages[-8:-1]:
+            role = "Manager" if m.__class__.__name__ == "HumanMessage" else "Assistant"
+            history_text += f"{role}: {m.content}\n"
+
     prompt = f"""
         You are CropEye Manager Assistant.
         Generate a short, decision-oriented response using only provided analysis.
@@ -899,6 +913,8 @@ async def response_agent(state: Dict[str, Any]) -> Dict[str, Any]:
         }}
 
         User question: {user_input}
+        Conversation history:
+        {history_text}
         Analysis: {analysis_json}
         """
     print("\n🧠RESPONSE Prompt length:", len(prompt))

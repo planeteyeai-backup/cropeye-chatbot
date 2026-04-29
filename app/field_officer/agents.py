@@ -463,6 +463,13 @@ async def response_agent(state: dict):
     print("\n📏 ANALYSIS SIZE (chars):", len(data_json))
 
 
+    history_text = ""
+    messages = state.get("messages", [])
+    if isinstance(messages, list):
+        for m in messages[-8:-1]:
+            role = "Field Officer" if m.__class__.__name__ == "HumanMessage" else "Assistant"
+            history_text += f"{role}: {m.content}\n"
+
     prompt = f"""
         You are CropEye assistant for FIELD OFFICERS.
 
@@ -473,6 +480,8 @@ async def response_agent(state: dict):
         Query Type: {query_type}
         Data: {data_json}
         User: "{user_input}"
+        Conversation history:
+        {history_text}
 
         RULES:
         - Reply in same language as user
