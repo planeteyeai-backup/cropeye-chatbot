@@ -61,6 +61,8 @@ class ChatRequest(BaseModel):
     message: str
     user_id: Optional[int] = None  
     plot_id: Optional[str] = None
+    # Farmer chat: mr | hi | en | kn (optional; used by voice routes and clients)
+    language: Optional[str] = None
     # auth_token: Optional[str] = None
 
 class ChatResponse(BaseModel):
@@ -137,18 +139,12 @@ class VoiceChatRequest(BaseModel):
 @app.on_event("startup")
 async def preload_public_plots():
     print("\n🚀 Preloading public plots into cache...\n")
-
     api = get_api_service(None)
-
-    try:
-        data = await api.get_public_plots()
-        if "error" not in data:
-            redis_manager.set("public_plots", data, ttl=86400)
-            print("✅ Public plots cached successfully")
-        else:
-            print("❌ Failed to preload plots:", data)
-    except Exception as e:
-        print("❌ Startup preload failed:", str(e))
+    plots = await _load_public_plots_cache(api)
+    if plots and plots.get("results"):
+        print(f"✅ Public plots cached ({len(plots.get('results', []))} plots)")
+    else:
+        print("❌ public_plots cache empty after startup — POST /refresh-public-plots or /initialize-plot will retry")
         
 
 async def call_with_retry(name, task, retries=3):
@@ -198,27 +194,88 @@ def _farm_context_error_response(farm_context: Optional[Dict[str, Any]]) -> Opti
     return None
 
 
+async def ensure_farm_context(plot_id: str, token=None) -> Dict[str, Any]:
+    """
+    Fast path: load plot from public_plots and store farm_context in Redis.
+    Does not prefetch soil/weather/map APIs.
+    """
+    api = get_api_service(token)
+    plots = await _load_public_plots_cache(api)
+    if not plots or not plots.get("results"):
+        redis_manager.set_plot_status(plot_id, "failed")
+        return {"ok": False, "reason": "public_plots cache not found"}
+
+    selected_plot = find_plot_in_public_plots(plots, str(plot_id))
+    if not selected_plot:
+        redis_manager.set_plot_status(plot_id, "failed")
+        return {"ok": False, "reason": f"Plot {plot_id} not found"}
+
+    lat, lon = extract_lat_lon(selected_plot)
+    if lat is None or lon is None:
+        redis_manager.set_plot_status(plot_id, "failed")
+        return {"ok": False, "reason": "Plot location missing"}
+
+    farm_context = await get_farm_context(
+        plot_name=plot_id,
+        user_id=None,
+        auth_token=None,
+    )
+    if not isinstance(farm_context, dict) or farm_context.get("error"):
+        reason = (
+            farm_context.get("error")
+            if isinstance(farm_context, dict)
+            else "farm_context build failed"
+        )
+        redis_manager.set_plot_status(plot_id, "failed")
+        return {"ok": False, "reason": str(reason)}
+
+    redis_manager.set_farm_context(plot_id, farm_context)
+    return {"ok": True, "lat": lat, "lon": lon}
+
+
+async def _ensure_plot_ready_for_chat(plot_id: str) -> Optional[Dict[str, Any]]:
+    """Auto-initialize farm context when missing (Swagger / clients that skip /initialize-plot)."""
+    if not plot_id:
+        return {"error": "plot_id is required"}
+
+    farm_context = redis_manager.get_farm_context(plot_id)
+    ctx_err = _farm_context_error_response(farm_context)
+    if not ctx_err:
+        status = redis_manager.get_plot_status(plot_id)
+        if status in (None, "ready"):
+            return None
+        if status == "processing":
+            return {
+                "status": "processing",
+                "message": "Plot data still loading. Please wait...",
+            }
+
+    if redis_manager.get_plot_status(plot_id) == "processing":
+        return {
+            "status": "processing",
+            "message": "Plot data still loading. Please wait...",
+        }
+
+    redis_manager.set_plot_status(plot_id, "processing")
+    result = await ensure_farm_context(plot_id, None)
+    if not result.get("ok"):
+        return {
+            "error": result.get("reason")
+            or "Farm context not initialized. Please run /initialize-plot first.",
+        }
+
+    redis_manager.set_plot_status(plot_id, "ready")
+    return None
+
+
 async def run_initialization(plot_id, token) -> Dict[str, Any]:
     api = get_api_service(token)
     try:
-        plots = await _load_public_plots_cache(api)
-        if not plots or not plots.get("results"):
-            logger.error("❌ public_plots not found in cache")
-            redis_manager.set_plot_status(plot_id, "failed")
-            return {"ok": False, "reason": "public_plots cache not found"}
+        ctx_result = await ensure_farm_context(plot_id, token)
+        if not ctx_result.get("ok"):
+            return ctx_result
 
-        selected_plot = find_plot_in_public_plots(plots, str(plot_id))
-        if not selected_plot:
-            logger.error("❌ plot %s not found in public_plots", plot_id)
-            redis_manager.set_plot_status(plot_id, "failed")
-            return {"ok": False, "reason": f"Plot {plot_id} not found"}
-
-        lat, lon = extract_lat_lon(selected_plot)
-        if lat is None or lon is None:
-            logger.error("❌ plot %s has no resolvable lat/lon", plot_id)
-            redis_manager.set_plot_status(plot_id, "failed")
-            return {"ok": False, "reason": "Plot location missing"}
-       
+        lat, lon = ctx_result.get("lat"), ctx_result.get("lon")
         today = datetime.now().strftime("%Y-%m-%d")
 
         tasks = {
@@ -300,22 +357,6 @@ async def run_initialization(plot_id, token) -> Dict[str, Any]:
         if failed_apis:
             logger.error(f"❌ Failed APIs (old cache used): {failed_apis}")
 
-        farm_context = await get_farm_context(
-            plot_name=plot_id,
-            user_id=None,
-            auth_token=None
-        )
-        if not isinstance(farm_context, dict) or farm_context.get("error"):
-            reason = (
-                farm_context.get("error")
-                if isinstance(farm_context, dict)
-                else "farm_context build failed"
-            )
-            logger.error("❌ farm_context error for %s: %s", plot_id, reason)
-            redis_manager.set_plot_status(plot_id, "failed")
-            return {"ok": False, "reason": str(reason)}
-
-        redis_manager.set_farm_context(plot_id, farm_context)
         print(f"\n🎉 ALL API DATA FETCHED FOR PLOT {plot_id} AT {datetime.now().strftime('%H:%M:%S')}\n")
         redis_manager.set_plot_status(plot_id, "ready")
         return {"ok": True}
@@ -370,6 +411,27 @@ def redis_health():
         return {"status": "ok", "redis": "connected"}
     except:
         return {"status": "fail", "redis": "down"}
+
+
+@app.get("/plot-status/{plot_id}")
+async def plot_status(plot_id: str):
+    """Swagger helper: check whether a plot is initialized."""
+    pid = str(plot_id).strip()
+    farm_context = redis_manager.get_farm_context(pid)
+    status = redis_manager.get_plot_status(pid)
+    has_context = bool(farm_context) and not (farm_context or {}).get("error")
+    return {
+        "plot_id": pid,
+        "plot_status": status,
+        "has_farm_context": has_context,
+        "ready_for_chat": has_context and status == "ready",
+        "farm_context_error": (farm_context or {}).get("error") if isinstance(farm_context, dict) else None,
+        "hint": (
+            "Call POST /initialize-plot with this plot_id first."
+            if not has_context
+            else None
+        ),
+    }
 
 
 @app.post("/initialize-plot")
@@ -1002,6 +1064,11 @@ async def chat(request: ChatRequest):
             "response": result.get("final_response")
         }
 
+    if not is_simple_greeting:
+        auto_err = await _ensure_plot_ready_for_chat(plot_id)
+        if auto_err:
+            return auto_err
+
     farm_context = redis_manager.get_farm_context(plot_id)
     timer.step("farm context fetch")
     ctx_err = _farm_context_error_response(farm_context)
@@ -1167,6 +1234,10 @@ async def voice_chat(request: VoiceChatRequest):
             "transcribed": user_message,
             "error": None,
         }
+
+    auto_err = await _ensure_plot_ready_for_chat(plot_id)
+    if auto_err:
+        return auto_err
 
     farm_context = redis_manager.get_farm_context(plot_id)
     ctx_err = _farm_context_error_response(farm_context)
