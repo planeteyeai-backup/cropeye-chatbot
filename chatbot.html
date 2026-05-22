@@ -878,8 +878,8 @@
                 const data = await response.json();
                 console.log('[API] POST /initialize-plot response:', data);
 
-                if (data.error) {
-                    throw new Error(data.error);
+                if (data.error || data.ok === false) {
+                    throw new Error(data.error || data.message || 'Initialization failed');
                 }
 
                 showStatus('Plot initialized. You can now chat.', 'success');

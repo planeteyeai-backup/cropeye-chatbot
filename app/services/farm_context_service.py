@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 from datetime import datetime, timedelta
 from app.memory.redis_manager import redis_manager
+from app.services.plot_lookup import find_plot_in_public_plots, extract_lat_lon
 
 BUD_PATH = Path("app/domain/irrigation/bud.json")
 
@@ -100,18 +101,8 @@ async def get_farm_context(
     if not profile_data:
         return {"error": "public_plots cache not found"}
 
-    plots = profile_data.get("results", [])
-
-    selected_plot = None
-
-    for plot in plots:
-        pid = plot.get("fastapi_plot_id")
-
-        if str(pid) == str(plot_name):
-            selected_plot = plot
-            break
+    selected_plot = find_plot_in_public_plots(profile_data, str(plot_name))
     print(f"⏱ Plot search time: {time.perf_counter() - start:.3f}s")
-
 
     if not selected_plot:
         return {"error": f"Plot {plot_name} not found"}
@@ -127,16 +118,32 @@ async def get_farm_context(
     planting_method = farm.get("planting_method")
 
     if not plantation_date:
-        return {"error": "Plantation date missing"}
+        for alt_key in (
+            "foundation_pruning_date",
+            "fruit_pruning_date",
+            "last_harvesting_date",
+        ):
+            alt = farm.get(alt_key)
+            if alt:
+                plantation_date = str(alt)[:10]
+                break
+
+    if not plantation_date:
+        created = selected_plot.get("created_at") or selected_plot.get("updated_at")
+        if created:
+            plantation_date = str(created)[:10]
+
+    if not plantation_date:
+        plantation_date = (datetime.now() - timedelta(days=120)).strftime("%Y-%m-%d")
+        print(
+            f"⚠️ plantation_date missing for {plot_name}; using fallback {plantation_date}"
+        )
 
     start = time.perf_counter()
     crop_stage_info = calculate_crop_stage(plantation_date)
     print(f"⏱ Crop stage calculation: {time.perf_counter() - start:.3f}s")
     
-    location = selected_plot.get("location", {}).get("coordinates", [])
-
-    lon = location[0] if len(location) >= 2 else None
-    lat = location[1] if len(location) >= 2 else None
+    lat, lon = extract_lat_lon(selected_plot)
 
     farm_context = {
         "plot_id": plot_name,

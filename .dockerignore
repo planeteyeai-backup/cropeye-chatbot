@@ -1,25 +1,42 @@
+# Git & IDE
 .git
+.github
 .gitignore
+**/.git
+**/.github
+
+# Frontend clone (not used by API container — saves hundreds of MB + slow context upload)
+cropeye07/
+
+# Local / env
 .env
 .env.*
-
-__pycache__/
-*.py[cod]
-*.pyo
-
 venv/
 .venv/
-
-node_modules/
-
-.DS_Store
-.Python
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
 .vscode/
 .idea/
-
 terminals/
 
+# Standalone HTML test UIs (not needed in API image)
+chatbot.html
+chatbot_same_logic.html
+test-*.html
+
+# Node (if any at repo root)
+node_modules/
+**/node_modules/
+
+# OS / docs
+.DS_Store
+*.md
+!app/**/*.md
+
+# Docker meta (avoid recursive copy)
+Dockerfile*
+.dockerignore
+docker-compose*.yml

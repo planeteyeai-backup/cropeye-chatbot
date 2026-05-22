@@ -17,6 +17,7 @@ from app.utils.timer import Timer
 from app.graph.graph import build_graph   
 from app.services.api_service import get_api_service, EVENTS_API_URL
 from app.services.farm_context_service import get_farm_context
+from app.services.plot_lookup import find_plot_in_public_plots, extract_lat_lon
 from app.memory.redis_manager import redis_manager
 from app.services.voice_service import ( transcribe_audio_base64, text_to_speech, get_tts_lang,
     normalize_text_for_tts )
@@ -166,29 +167,57 @@ async def call_with_retry(name, task, retries=3):
             await asyncio.sleep(2)
 
 
-async def run_initialization(plot_id, token):
+async def _load_public_plots_cache(api) -> Optional[Dict[str, Any]]:
+    """Return public_plots from Redis, refreshing from Django if missing or empty."""
+    plots = redis_manager.get("public_plots")
+    if (
+        isinstance(plots, dict)
+        and plots.get("results")
+        and "error" not in plots
+    ):
+        return plots
+    try:
+        data = await api.get_public_plots()
+        if isinstance(data, dict) and "error" not in data and data.get("results"):
+            redis_manager.set("public_plots", data, ttl=86400)
+            logger.info("✅ public_plots cache refreshed during plot init")
+            return data
+    except Exception:
+        logger.exception("Failed to refresh public_plots during plot init")
+    return plots if isinstance(plots, dict) else None
+
+
+def _farm_context_error_response(farm_context: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+    if not farm_context:
+        return {"error": "Farm context not initialized. Please run /initialize-plot first."}
+    err = farm_context.get("error")
+    if err:
+        return {"error": str(err)}
+    if farm_context.get("lat") is None or farm_context.get("lon") is None:
+        return {"error": "Plot location missing"}
+    return None
+
+
+async def run_initialization(plot_id, token) -> Dict[str, Any]:
     api = get_api_service(token)
     try:
-        plots = redis_manager.get("public_plots")
-        if not plots:
+        plots = await _load_public_plots_cache(api)
+        if not plots or not plots.get("results"):
             logger.error("❌ public_plots not found in cache")
             redis_manager.set_plot_status(plot_id, "failed")
-            return
+            return {"ok": False, "reason": "public_plots cache not found"}
 
-        lat, lon = None, None
-
-        for plot in plots.get("results", []):
-            pid = plot.get("fastapi_plot_id")
-
-            if str(pid) == str(plot_id):
-                loc = plot.get("location", {})
-                lat = loc.get("latitude")
-                lon = loc.get("longitude")
-                break
-
-        if lat is None or lon is None:
+        selected_plot = find_plot_in_public_plots(plots, str(plot_id))
+        if not selected_plot:
+            logger.error("❌ plot %s not found in public_plots", plot_id)
             redis_manager.set_plot_status(plot_id, "failed")
-            return
+            return {"ok": False, "reason": f"Plot {plot_id} not found"}
+
+        lat, lon = extract_lat_lon(selected_plot)
+        if lat is None or lon is None:
+            logger.error("❌ plot %s has no resolvable lat/lon", plot_id)
+            redis_manager.set_plot_status(plot_id, "failed")
+            return {"ok": False, "reason": "Plot location missing"}
        
         today = datetime.now().strftime("%Y-%m-%d")
 
@@ -276,13 +305,25 @@ async def run_initialization(plot_id, token):
             user_id=None,
             auth_token=None
         )
+        if not isinstance(farm_context, dict) or farm_context.get("error"):
+            reason = (
+                farm_context.get("error")
+                if isinstance(farm_context, dict)
+                else "farm_context build failed"
+            )
+            logger.error("❌ farm_context error for %s: %s", plot_id, reason)
+            redis_manager.set_plot_status(plot_id, "failed")
+            return {"ok": False, "reason": str(reason)}
+
         redis_manager.set_farm_context(plot_id, farm_context)
         print(f"\n🎉 ALL API DATA FETCHED FOR PLOT {plot_id} AT {datetime.now().strftime('%H:%M:%S')}\n")
         redis_manager.set_plot_status(plot_id, "ready")
+        return {"ok": True}
 
     except Exception as e:
         logger.exception("Initialization failed")
         redis_manager.set_plot_status(plot_id, "failed")
+        return {"ok": False, "reason": str(e)}
 
 
 async def run_manager_contact_initialization(user_id: int, auth_token: Optional[str]):
@@ -336,11 +377,28 @@ async def initialize_plot(request: InitializePlotRequest):
     plot_id = request.plot_id
     redis_manager.set_plot_status(plot_id, "processing")
 
-    await run_initialization(plot_id, None)
+    init_result = await run_initialization(plot_id, None)
+    status = redis_manager.get_plot_status(plot_id)
+    farm_context = redis_manager.get_farm_context(plot_id)
 
+    if (
+        init_result.get("ok")
+        and status == "ready"
+        and farm_context
+        and not farm_context.get("error")
+    ):
+        return {
+            "ok": True,
+            "status": "ready",
+            "message": "Plot initialized successfully.",
+        }
+
+    reason = init_result.get("reason") or "initialization_failed"
     return {
-        "status": "initializing",
-        "message": "All API data fetched successfully."
+        "ok": False,
+        "status": status or "failed",
+        "error": reason,
+        "message": f"Plot initialization failed: {reason}",
     }
 
 
@@ -946,17 +1004,15 @@ async def chat(request: ChatRequest):
 
     farm_context = redis_manager.get_farm_context(plot_id)
     timer.step("farm context fetch")
-    if not farm_context:
-        return {"error": "Farm context not initialized. Please run /initialize-plot first."}
+    ctx_err = _farm_context_error_response(farm_context)
+    if ctx_err:
+        return ctx_err
 
     state["context"].update(farm_context)
 
     logger.info(f"PLOT DEBUG → plot_id={state['context'].get('plot_id')} "
                 f"lat={state['context'].get('lat')} "
                 f"lon={state['context'].get('lon')}")
-
-    if state["context"].get("lat") is None:
-        return {"error": "Plot location missing"}
       
     status = redis_manager.get_plot_status(plot_id)
     timer.step("plot status fetch")
@@ -1113,13 +1169,11 @@ async def voice_chat(request: VoiceChatRequest):
         }
 
     farm_context = redis_manager.get_farm_context(plot_id)
-    if not farm_context:
-        return {"error": "Farm context not initialized. Please run /initialize-plot first."}
+    ctx_err = _farm_context_error_response(farm_context)
+    if ctx_err:
+        return ctx_err
 
     state["context"].update(farm_context)
-
-    if state["context"].get("lat") is None:
-        return {"error": "Plot location missing"}
 
     status = redis_manager.get_plot_status(plot_id)
     if status != "ready":
@@ -1193,11 +1247,28 @@ async def refresh_plot(request: InitializePlotRequest):
 
     redis_manager.set_plot_status(plot_id, "processing")
 
-    await run_initialization(plot_id, None)
+    init_result = await run_initialization(plot_id, None)
+    status = redis_manager.get_plot_status(plot_id)
+    farm_context = redis_manager.get_farm_context(plot_id)
 
+    if (
+        init_result.get("ok")
+        and status == "ready"
+        and farm_context
+        and not farm_context.get("error")
+    ):
+        return {
+            "ok": True,
+            "status": "ready",
+            "message": "Plot refreshed successfully.",
+        }
+
+    reason = init_result.get("reason") or "refresh_failed"
     return {
-        "status": "refreshing",
-        "message": "Refreshing with safe update (old cache preserved if API fails)"
+        "ok": False,
+        "status": status or "failed",
+        "error": reason,
+        "message": f"Plot refresh failed: {reason}",
     }
 
 @app.post("/refresh-public-plots")
