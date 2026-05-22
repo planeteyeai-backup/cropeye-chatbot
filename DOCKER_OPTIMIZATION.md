@@ -26,9 +26,6 @@
 ## Build commands
 
 ```bash
-# Enable BuildKit (Docker Desktop / Linux)
-export DOCKER_BUILDKIT=1
-
 docker build -t cropeye-chatbot:slim .
 docker images cropeye-chatbot:slim
 ```
@@ -36,7 +33,7 @@ docker images cropeye-chatbot:slim
 ## Railway
 
 - Ensure **Dockerfile** path is repo root `Dockerfile`.
-- Turn on **BuildKit** if the platform supports it (cache mounts).
+- Uses standard `RUN` (no BuildKit `--mount=type=cache`) so Metal builder works.
 - Set env: `WHISPER_MODEL=base`, `WHISPER_DEVICE=cpu`, `WHISPER_COMPUTE_TYPE=int8`.
 
 ## Further optimizations (optional)
