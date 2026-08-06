@@ -17,7 +17,7 @@ class IrrigationStatus:
     """
 
     async def build(self, plot_id: str, cached: dict, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-     
+        print("Irrigation Status called")
         weather = cached.get("current_weather", {})
         et_data = cached.get("et", {})
         soil_stack = cached.get("soil_moisture_timeseries", {})
@@ -54,17 +54,18 @@ class IrrigationStatus:
                 if today_data:
                     water_required_liters = today_data.get("water_required_liters", 0)
             
-            plants_in_field = 0
-            profile_data = redis_manager.get("public_plots")
-            if profile_data:
-                plots = profile_data.get("results", [])
-                for plot in plots:
-                    pid = plot.get("fastapi_plot_id")
-                    if str(pid) == str(plot_id):
-                        farms = plot.get("farms", [])
-                        if farms and len(farms) > 0:
-                            plants_in_field = farms[0].get("plants_in_field", 0)
+            plants_in_field = redis_manager.get(f"plants_in_field_{plot_id}")
+            if plants_in_field is None:
+                # fallback for plots initialized before this change — slow path, self-heals the cache
+                profile_data = redis_manager.get("public_plots")
+                plants_in_field = 0
+                if profile_data:
+                    for plot in profile_data.get("results", []):
+                        if str(plot.get("fastapi_plot_id")) == str(plot_id):
+                            farms = plot.get("farms", [])
+                            plants_in_field = farms[0].get("plants_in_field", 0) if farms else 0
                             break
+                redis_manager.set(f"plants_in_field_{plot_id}", plants_in_field, ttl=86400)
             
             if plants_in_field > 0:
                 plant_water_uptake_liters_per_hour = (water_required_liters / plants_in_field) / 24

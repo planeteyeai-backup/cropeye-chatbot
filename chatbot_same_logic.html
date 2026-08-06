@@ -240,6 +240,7 @@
           voices.find(v => v.lang.startsWith("mr-")) ||
           voices.find(v => v.lang === "hi-IN") ||
           voices.find(v => v.lang === "kn-IN") ||
+          voices.find(v => v.lang === "en-US") ||
           voices.find(v => v.lang.includes("-IN"));
         if (voice) {
           utterance.voice = voice;

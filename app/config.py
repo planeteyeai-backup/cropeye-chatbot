@@ -20,6 +20,8 @@ from google import genai
 import os
 import asyncio
 from dotenv import load_dotenv
+from google.genai import types
+
 
 load_dotenv()
 
@@ -28,16 +30,20 @@ client = genai.Client(
 )
 
 MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-
-
-async def call_llm(prompt: str):
+print("MODEL:", repr(MODEL))
+async def call_llm(prompt: str, thinking_budget: int = 0):
     loop = asyncio.get_event_loop()
+
+    config = types.GenerateContentConfig(
+        thinking_config=types.ThinkingConfig(thinking_budget=thinking_budget)
+    )
 
     response = await loop.run_in_executor(
         None,
         lambda: client.models.generate_content(
             model=MODEL,
-            contents=prompt
+            contents=prompt,
+            config=config
         )
     )
 

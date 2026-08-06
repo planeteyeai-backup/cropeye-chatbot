@@ -211,6 +211,11 @@ async def ensure_farm_context(plot_id: str, token=None) -> Dict[str, Any]:
         return {"ok": False, "reason": f"Plot {plot_id} not found"}
 
     lat, lon = extract_lat_lon(selected_plot)
+
+    farms = selected_plot.get("farms", [])
+    plants_in_field = farms[0].get("plants_in_field", 0) if farms else 0
+    redis_manager.set(f"plants_in_field_{plot_id}", plants_in_field, ttl=86400)
+
     if lat is None or lon is None:
         redis_manager.set_plot_status(plot_id, "failed")
         return {"ok": False, "reason": "Plot location missing"}
@@ -236,25 +241,25 @@ async def ensure_farm_context(plot_id: str, token=None) -> Dict[str, Any]:
 async def _ensure_plot_ready_for_chat(plot_id: str) -> Optional[Dict[str, Any]]:
     """Auto-initialize farm context when missing (Swagger / clients that skip /initialize-plot)."""
     if not plot_id:
-        return {"error": "plot_id is required"}
+        return {"error": "plot_id is required"}, None
 
     farm_context = redis_manager.get_farm_context(plot_id)
     ctx_err = _farm_context_error_response(farm_context)
     if not ctx_err:
         status = redis_manager.get_plot_status(plot_id)
         if status in (None, "ready"):
-            return None
+            return None, farm_context
         if status == "processing":
             return {
                 "status": "processing",
                 "message": "Plot data still loading. Please wait...",
-            }
+            }, None
 
     if redis_manager.get_plot_status(plot_id) == "processing":
         return {
             "status": "processing",
             "message": "Plot data still loading. Please wait...",
-        }
+        }, None
 
     redis_manager.set_plot_status(plot_id, "processing")
     result = await ensure_farm_context(plot_id, None)
@@ -262,10 +267,10 @@ async def _ensure_plot_ready_for_chat(plot_id: str) -> Optional[Dict[str, Any]]:
         return {
             "error": result.get("reason")
             or "Farm context not initialized. Please run /initialize-plot first.",
-        }
+        },None
 
     redis_manager.set_plot_status(plot_id, "ready")
-    return None
+    return None, redis_manager.get_farm_context(plot_id)
 
 
 async def run_initialization(plot_id, token) -> Dict[str, Any]:
@@ -1038,7 +1043,7 @@ async def chat(request: ChatRequest):
 
     state = {
         "messages": messages,
-        "user_language": previous_language, 
+        "user_language": request.language or previous_language or "en",
         "intent": None, 
         "entities": {},
         "conversation_state": previous_conversation_state, 
@@ -1064,12 +1069,11 @@ async def chat(request: ChatRequest):
             "response": result.get("final_response")
         }
 
-    if not is_simple_greeting:
-        auto_err = await _ensure_plot_ready_for_chat(plot_id)
-        if auto_err:
-            return auto_err
+   
+    auto_err,farm_context = await _ensure_plot_ready_for_chat(plot_id)
+    if auto_err:
+        return auto_err
 
-    farm_context = redis_manager.get_farm_context(plot_id)
     timer.step("farm context fetch")
     ctx_err = _farm_context_error_response(farm_context)
     if ctx_err:
@@ -1171,7 +1175,7 @@ async def voice_chat(request: VoiceChatRequest):
 
     state = {
         "messages": messages,
-        "user_language": previous_language,
+        "user_language": request.language or previous_language or "en",
         "intent": None,
         "entities": {},
         "conversation_state": previous_conversation_state,

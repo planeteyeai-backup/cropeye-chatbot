@@ -1,5 +1,6 @@
 # unified_agent.py
 from app.utils.json_utils import safe_json
+from app.utils.fast_intent_router import fast_match_intent
 # from app.config import llm
 from app.config import call_llm 
 import json
@@ -35,6 +36,7 @@ async def unified_agent(state: dict) -> dict:
 
     if not existing_intent:
         message_lower = user_message.lower().strip()
+        print(f"User Message--->>{user_message}")
         greeting_responses = {
             "hi": "Hello! How can I help you with your farm today?",
             "hello": "Hello! How can I help you with your farm today?",
@@ -52,6 +54,25 @@ async def unified_agent(state: dict) -> dict:
             "help": "I can help you with soil analysis, weather forecasts, irrigation advice, fertilizer recommendations, pest detection, and crop monitoring. What do you need?",
             "who are you": "I'm CropEye, your agriculture intelligence assistant. I help farmers with crop management, soil analysis, weather forecasts, and farming advice."
         }
+
+        fast_res = fast_match_intent(user_message, language)
+        if fast_res:
+            fast_intent = fast_res["intent"]
+            fast_query_type = fast_res.get("query_type")
+            print(f"Fast intent detected: {fast_intent}, query_type: {fast_query_type}")
+            conv_state = state.get("conversation_state") or {}
+            prev_entities = conv_state.get("entities", {})
+            new_entities = {"date": None, "parameter": None, "query_type": fast_query_type}
+            for k, v in prev_entities.items():
+                if not new_entities.get(k):
+                    new_entities[k] = v
+
+            state["intent"] = fast_intent
+            state["entities"] = new_entities
+            conv_state["intent"] = fast_intent
+            conv_state["entities"] = new_entities
+            state["conversation_state"] = conv_state
+            return state
  
         if message_lower in greeting_responses:
             state["intent"] = "general_explanation"
@@ -106,6 +127,7 @@ async def unified_agent(state: dict) -> dict:
             result = safe_json(content)
             
             intent = result.get("intent")
+            print(f"Detected intent by LLM: {intent}")
             entities = result.get("entities")
             
             if not intent:

@@ -81,8 +81,8 @@ def normalize_text_for_tts(text: str, lang: str = "en") -> str:
     return " ".join(normalized)
 
 USER_LANG_TO_TTS = {
-    "en": {"voice": "en-IN-NeerjaExpressiveNeural", "fallback_lang": "en"},
-    "english": {"voice": "en-IN-NeerjaExpressiveNeural", "fallback_lang": "en"},
+    "en": {"voice": "en-US-AndrewMultilingualNeural", "fallback_lang": "en"},
+    "english": {"voice": "en-US-AndrewMultilingualNeural", "fallback_lang": "en"},
     "mr": {"voice": "mr-IN-AarohiNeural", "fallback_lang": "mr"},
     "marathi": {"voice": "mr-IN-AarohiNeural", "fallback_lang": "mr"},
     "hi": {"voice": "hi-IN-SwaraNeural", "fallback_lang": "hi"},
@@ -274,6 +274,7 @@ async def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
 
     settings = _resolve_tts_settings(lang)
     voice = settings["voice"]
+    print(f"🔊 ACTUAL VOICE BEING USED: {voice}") 
     fallback_lang = settings["fallback_lang"]
 
     try:
