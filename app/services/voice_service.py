@@ -83,12 +83,12 @@ def normalize_text_for_tts(text: str, lang: str = "en") -> str:
 USER_LANG_TO_TTS = {
     "en": {"voice": "en-US-AndrewMultilingualNeural", "fallback_lang": "en"},
     "english": {"voice": "en-US-AndrewMultilingualNeural", "fallback_lang": "en"},
-    "mr": {"voice": "mr-IN-AarohiNeural", "fallback_lang": "mr"},
-    "marathi": {"voice": "mr-IN-AarohiNeural", "fallback_lang": "mr"},
-    "hi": {"voice": "hi-IN-SwaraNeural", "fallback_lang": "hi"},
-    "hindi": {"voice": "hi-IN-SwaraNeural", "fallback_lang": "hi"},
-    "kn": {"voice": "kn-IN-SapnaNeural", "fallback_lang": "kn"},
-    "kannada": {"voice": "kn-IN-SapnaNeural", "fallback_lang": "kn"},
+    "mr": {"voice": "mr-IN-ManoharNeural", "fallback_lang": "mr"},
+    "marathi": {"voice": "mr-IN-ManoharNeural", "fallback_lang": "mr"},
+    "hi": {"voice": "hi-IN-MadhurNeural", "fallback_lang": "hi"},
+    "hindi": {"voice": "hi-IN-MadhurNeural", "fallback_lang": "hi"},
+    "kn": {"voice": "kn-IN-GaganNeural", "fallback_lang": "kn"},
+    "kannada": {"voice": "kn-IN-GaganNeural", "fallback_lang": "kn"},
 }
 
 DEFAULT_TTS = USER_LANG_TO_TTS["en"]

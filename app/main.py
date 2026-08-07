@@ -1,5 +1,6 @@
 
 # app/main.py
+import re
 import json
 import base64
 import asyncio
@@ -82,6 +83,38 @@ class InitializeManagerRequest(BaseModel):
 class ManagerChatRequest(BaseModel):
     message: str
     plot_id: str
+
+class TTSRequest(BaseModel):
+    text: str
+    language: Optional[str] = "en"
+    full_text: Optional[bool] = False
+
+@app.post("/tts")
+async def generate_tts(req: TTSRequest):
+    if not req.text or not req.text.strip():
+        return {"audio_base64": None}
+    
+    input_text = req.text.strip()
+    
+    # Fast Mode: Speak only the first short sentence (max 100 chars) for ultra-fast generation
+    if not req.full_text and len(input_text) > 100:
+        sentences = re.split(r'(?<=[.!?\n])\s+', input_text)
+        input_text = sentences[0]
+        if len(input_text) > 100:
+            input_text = input_text[:100].rsplit(' ', 1)[0] + "."
+
+    speak_text = normalize_text_for_tts(input_text, req.language or "en")
+    tts_lang = get_tts_lang(req.language, speak_text, req.language)
+    
+    try:
+        audio_bytes = await text_to_speech(speak_text, tts_lang)
+        if audio_bytes:
+            audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8")
+            return {"audio_base64": audio_base64_out}
+    except Exception as e:
+        logger.warning(f"/tts endpoint error: {e}")
+        
+    return {"audio_base64": None}
 
 def _is_farmer_general_message(message: str) -> bool:
     message_lower = (message or "").lower().strip()
@@ -1432,10 +1465,11 @@ async def chat(req: ChatRequest):
 
         result = await fo_graph.ainvoke(state, config)
 
+        final_resp = result.get("final_output", "No response generated")
         return { 
-            "response": result.get("final_output", "No response generated"),
-            "intent":result.get("intent"),
-            "analysis": result.get("analysis") 
+            "response": final_resp,
+            "intent": result.get("intent"),
+            "analysis": result.get("analysis")
         }
 
     except Exception as e:

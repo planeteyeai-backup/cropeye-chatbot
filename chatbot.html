@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -419,6 +420,7 @@
                 opacity: 0;
                 transform: translateY(10px);
             }
+
             to {
                 opacity: 1;
                 transform: translateY(0);
@@ -552,9 +554,13 @@
         }
 
         @keyframes typing {
-            0%, 60%, 100% {
+
+            0%,
+            60%,
+            100% {
                 transform: translateY(0);
             }
+
             30% {
                 transform: translateY(-10px);
             }
@@ -580,6 +586,7 @@
         }
     </style>
 </head>
+
 <body>
     <div class="container">
         <div class="header">
@@ -609,12 +616,7 @@
         <div class="test-section">
             <h3>Testing Helper</h3>
             <div class="test-input-group">
-                <input 
-                    type="text" 
-                    id="testPlotIdInput" 
-                    class="test-input" 
-                    placeholder="Enter Plot ID (Test)"
-                />
+                <input type="text" id="testPlotIdInput" class="test-input" placeholder="Enter Plot ID (Test)" />
                 <button id="testPlotIdButton" class="test-button">Use This Plot ID</button>
             </div>
             <div id="testStatus" class="test-status"></div>
@@ -630,7 +632,7 @@
                 <div class="empty-state">Chat will be enabled after plot initialization.</div>
             </div>
 
-           <div class="chat-input-container" id="chatInputContainer">
+            <div class="chat-input-container" id="chatInputContainer">
 
                 <button id="micButton" title="Click to start/stop voice recording" style="
                     background:#ff5252;
@@ -644,13 +646,7 @@
                     transition: background 0.3s;
                 ">🎤</button>
 
-                <input 
-                    type="text" 
-                    id="chatInput" 
-                    class="chat-input" 
-                    placeholder="Type your message..." 
-                    disabled
-                />
+                <input type="text" id="chatInput" class="chat-input" placeholder="Type your message..." disabled />
 
                 <button id="sendButton" class="send-button" disabled>
                     Send
@@ -695,7 +691,7 @@
             availableVoices = speechSynthesis.getVoices();
         };
 
-         
+
         // ==================== STATE MANAGEMENT ====================
         let isInitialized = false;
         let isLoading = false;
@@ -726,7 +722,7 @@
         const botTypeSelect = document.getElementById('botTypeSelect');
 
         // ==================== UTILITY FUNCTIONS ====================
-        
+
         /**
          * Show status message with success or error styling
          */
@@ -958,11 +954,11 @@
 
                 addMessage(botResponse, false);
 
-                // Use backend TTS if available, otherwise fallback to client-side
+                // Use backend TTS if available, otherwise fetch asynchronously from /tts
                 if (data.audio_base64) {
                     playBackendAudio(data.audio_base64);
                 } else {
-                    speak(botResponse);
+                    fetchBackendTTS(botResponse, data.language || 'en');
                 }
 
             } catch (error) {
@@ -1070,7 +1066,7 @@
                 const blob = new Blob([audioArray], { type: 'audio/mpeg' });
                 const audioUrl = URL.createObjectURL(blob);
                 const audio = new Audio(audioUrl);
-                
+
                 audio.play().catch(err => {
                     console.warn('[Audio] Playback failed, falling back to TTS:', err);
                     // Fallback to client-side TTS if audio playback fails
@@ -1085,6 +1081,30 @@
             }
         }
 
+        /**
+         * Fetch neural EdgeTTS audio asynchronously in background and play
+         */
+        async function fetchBackendTTS(text, lang = 'en') {
+            if (!text || !text.trim()) return;
+            try {
+                const response = await fetch(`${API_BASE_URL}/tts`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text: text, language: lang })
+                });
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.audio_base64) {
+                        playBackendAudio(data.audio_base64);
+                        return;
+                    }
+                }
+            } catch (e) {
+                console.warn('[TTS] Async backend TTS fetch failed:', e);
+            }
+            speak(text, lang);
+        }
+
         // ==================== REPORT GENERATION FUNCTIONS ====================
 
         /**
@@ -1094,7 +1114,7 @@
             const plotId = getPlotId();
             // Get language from header selector (sync with modal selector)
             const selectedLanguage = headerReportLanguage.value || reportLanguage.value || 'en';
-            
+
             // Sync modal selector with header selector
             reportLanguage.value = selectedLanguage;
 
@@ -1107,7 +1127,7 @@
             try {
                 generateReportButton.disabled = true;
                 generateReportButton.textContent = '⏳ Generating...';
-                
+
                 // Show modal with loading state
                 reportContent.innerHTML = `<div class="report-loading">⏳ Generating report in ${reportLanguage.options[reportLanguage.selectedIndex].text}... Please wait.</div>`;
                 reportModal.classList.add('show');
@@ -1171,13 +1191,13 @@
                 .split('\n\n');
 
             let html = '';
-            
+
             formatted.forEach(paragraph => {
                 paragraph = paragraph.trim();
                 if (!paragraph) return;
 
                 // Check if it's a section header (usually all caps or starts with specific patterns)
-                if (paragraph.match(/^[A-Z\s]{10,}$/) || 
+                if (paragraph.match(/^[A-Z\s]{10,}$/) ||
                     paragraph.match(/^(Current Farm|Key Issues|Recommended|Yield Projection|Final Advice)/i)) {
                     html += `<h3>${paragraph}</h3>`;
                 } else if (paragraph.match(/^\d+\./)) {
@@ -1202,7 +1222,7 @@
                 const element = reportContent;
                 const plotId = reportContent.dataset.plotId || 'unknown';
                 const timestamp = reportContent.dataset.timestamp || new Date().toISOString().split('T')[0];
-                
+
                 const opt = {
                     margin: [10, 10, 10, 10],
                     filename: `CropEye_Yield_Report_${plotId}_${timestamp}.pdf`,
@@ -1300,12 +1320,12 @@
                 .split('\n\n');
 
             let html = '';
-            
+
             formatted.forEach(paragraph => {
                 paragraph = paragraph.trim();
                 if (!paragraph) return;
 
-                if (paragraph.match(/^[A-Z\s]{10,}$/) || 
+                if (paragraph.match(/^[A-Z\s]{10,}$/) ||
                     paragraph.match(/^(Current Farm|Key Issues|Recommended|Yield Projection|Final Advice)/i)) {
                     html += `<h2>${paragraph}</h2>`;
                 } else if (paragraph.match(/^\d+\./)) {
@@ -1327,7 +1347,7 @@
          */
         testPlotIdButton.addEventListener('click', () => {
             const plotId = testPlotIdInput.value.trim();
-            
+
             if (!plotId) {
                 testStatus.textContent = 'Please enter a plot ID';
                 testStatus.className = 'test-status show';
@@ -1340,7 +1360,7 @@
             testStatus.textContent = 'Test Plot ID set';
             testStatus.className = 'test-status show';
             testStatus.style.color = '#28a745';
-            
+
             console.log('[Test] Plot ID set:', testPlotId);
         });
 
@@ -1478,7 +1498,7 @@
             }
 
             const greetingText = "Hello! Welcome to cropeye. How can I assist you today?";
-            
+
             // Wait for voices to be loaded before speaking
             const waitForVoices = () => {
                 const voices = speechSynthesis.getVoices();
@@ -1533,138 +1553,176 @@
         init();
 
 
-    // ============================================================
-    // VOICE FEATURES - BACKEND PROCESSED
-    // ============================================================
+        // ============================================================
+        // VOICE FEATURES - BACKEND PROCESSED
+        // ============================================================
 
-    /**
-     * Fallback client-side Text to Speech (used when backend audio is not available)
-     */
-    function speak(text) {
-        if (!window.speechSynthesis) {
-            console.warn("Speech synthesis not supported");
-            return;
-        }
-
-        if (!text || text.trim().length === 0) return;
-
-        const utterance = new SpeechSynthesisUtterance(text);
-
-        const voices = availableVoices.length
-            ? availableVoices
-            : speechSynthesis.getVoices();
-
-        // Prefer Indian female voices
-        const indianFemale =
-            voices.find(v => v.name.includes("Heera")) ||
-            voices.find(v => v.name.includes("Swara")) ||
-            voices.find(v => v.lang === "hi-IN") ||
-            voices.find(v => v.lang === "en-IN") ||
-            voices[0];
-
-        utterance.voice = indianFemale;
-        utterance.rate = 0.95;
-        utterance.pitch = 1;
-        utterance.volume = 1;
-
-        speechSynthesis.cancel(); // stop previous speech
-        speechSynthesis.speak(utterance);
-    }
-
-    // ============================
-    // Audio Recording (MediaRecorder API)
-    // ============================
-
-    /**
-     * Start recording audio from microphone
-     */
-    async function startRecording() {
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            mediaRecorder = new MediaRecorder(stream, {
-                mimeType: 'audio/webm;codecs=opus'
-            });
-
-            audioChunks = [];
-
-            mediaRecorder.ondataavailable = (event) => {
-                if (event.data.size > 0) {
-                    audioChunks.push(event.data);
-                }
-            };
-
-            mediaRecorder.onstop = async () => {
-                // Stop all tracks to release microphone
-                stream.getTracks().forEach(track => track.stop());
-
-                // Convert audio chunks to base64
-                const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-                const reader = new FileReader();
-
-                reader.onloadend = async () => {
-                    const base64Audio = reader.result.split(',')[1]; // Remove data URI prefix
-                    await sendVoiceChatMessage(base64Audio, 'audio/webm');
-                };
-
-                reader.readAsDataURL(audioBlob);
-            };
-
-            mediaRecorder.start();
-            isRecording = true;
-
-            const mic = document.getElementById("micButton");
-            if (mic) {
-                mic.style.background = "#4CAF50";
-                mic.textContent = "⏹️";
-            }
-
-            console.log("🎤 Recording started...");
-
-        } catch (error) {
-            console.error("Error accessing microphone:", error);
-            alert("Could not access microphone. Please check permissions.");
-            isRecording = false;
-        }
-    }
-
-    /**
-     * Stop recording audio
-     */
-    function stopRecording() {
-        if (mediaRecorder && isRecording) {
-            mediaRecorder.stop();
-            isRecording = false;
-
-            const mic = document.getElementById("micButton");
-            if (mic) {
-                mic.style.background = "#ff5252";
-                mic.textContent = "🎤";
-            }
-
-            console.log("🎤 Recording stopped");
-        }
-    }
-
-    // ============================
-    // Mic Button Click Handler
-    // ============================
-
-    const micButton = document.getElementById("micButton");
-
-    if (micButton) {
-        micButton.addEventListener("click", () => {
-            if (!isInitialized) {
-                alert("Please initialize the plot first.");
+        /**
+         * Fallback client-side Text to Speech (used when backend audio is not available)
+         */
+        function speak(text, lang = 'en') {
+            if (!window.speechSynthesis) {
+                console.warn("Speech synthesis not supported");
                 return;
             }
 
-            if (isRecording) {
-                stopRecording();
+            if (!text || text.trim().length === 0) return;
+
+            const utterance = new SpeechSynthesisUtterance(text);
+
+            const voices = availableVoices.length
+                ? availableVoices
+                : speechSynthesis.getVoices();
+
+            const isDevanagari = /[\u0900-\u097F]/.test(text);
+
+            let selectedVoice = null;
+
+            if (lang === 'mr') {
+                selectedVoice =
+                    voices.find(v => v.lang === "mr-IN" || v.lang.startsWith("mr")) ||
+                    voices.find(v => v.name.includes("Aarohi")) ||
+                    voices.find(v => v.name.includes("Kalpana")) ||
+                    voices.find(v => v.lang.includes("-IN"));
+            } else if (lang === 'hi') {
+                selectedVoice =
+                    voices.find(v => v.lang === "hi-IN" || v.lang.startsWith("hi")) ||
+                    voices.find(v => v.name.includes("Swara")) ||
+                    voices.find(v => v.name.includes("Heera")) ||
+                    voices.find(v => v.lang.includes("-IN"));
+            } else if (lang === 'kn') {
+                selectedVoice =
+                    voices.find(v => v.lang === "kn-IN" || v.lang.startsWith("kn")) ||
+                    voices.find(v => v.name.includes("Sapna")) ||
+                    voices.find(v => v.lang.includes("-IN"));
+            } else if (isDevanagari) {
+                // Devanagari script auto-detection fallback
+                selectedVoice =
+                    voices.find(v => v.lang === "mr-IN") ||
+                    voices.find(v => v.lang === "hi-IN") ||
+                    voices.find(v => v.lang.includes("-IN"));
             } else {
-                startRecording();
+                // English voice (Andrew, Natural en-US, David, Mark, or any en-US/en)
+                selectedVoice =
+                    voices.find(v => v.name.includes("Andrew")) ||
+                    voices.find(v => v.name.includes("Natural") && v.lang.startsWith("en-US")) ||
+                    voices.find(v => v.name.includes("David")) ||
+                    voices.find(v => v.name.includes("Mark")) ||
+                    voices.find(v => v.lang === "en-US") ||
+                    voices.find(v => v.lang.startsWith("en"));
             }
-        });
-    }
+
+            if (!selectedVoice && voices.length > 0) {
+                selectedVoice = voices[0];
+            }
+
+            if (selectedVoice) {
+                utterance.voice = selectedVoice;
+                utterance.lang = selectedVoice.lang;
+            }
+            utterance.rate = 0.95;
+            utterance.pitch = 1;
+            utterance.volume = 1;
+
+            speechSynthesis.cancel(); // stop previous speech
+            speechSynthesis.speak(utterance);
+        }
+
+        // ============================
+        // Audio Recording (MediaRecorder API)
+        // ============================
+
+        /**
+         * Start recording audio from microphone
+         */
+        async function startRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream, {
+                    mimeType: 'audio/webm;codecs=opus'
+                });
+
+                audioChunks = [];
+
+                mediaRecorder.ondataavailable = (event) => {
+                    if (event.data.size > 0) {
+                        audioChunks.push(event.data);
+                    }
+                };
+
+                mediaRecorder.onstop = async () => {
+                    // Stop all tracks to release microphone
+                    stream.getTracks().forEach(track => track.stop());
+
+                    // Convert audio chunks to base64
+                    const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+                    const reader = new FileReader();
+
+                    reader.onloadend = async () => {
+                        const base64Audio = reader.result.split(',')[1]; // Remove data URI prefix
+                        await sendVoiceChatMessage(base64Audio, 'audio/webm');
+                    };
+
+                    reader.readAsDataURL(audioBlob);
+                };
+
+                mediaRecorder.start();
+                isRecording = true;
+
+                const mic = document.getElementById("micButton");
+                if (mic) {
+                    mic.style.background = "#4CAF50";
+                    mic.textContent = "⏹️";
+                }
+
+                console.log("🎤 Recording started...");
+
+            } catch (error) {
+                console.error("Error accessing microphone:", error);
+                alert("Could not access microphone. Please check permissions.");
+                isRecording = false;
+            }
+        }
+
+        /**
+         * Stop recording audio
+         */
+        function stopRecording() {
+            if (mediaRecorder && isRecording) {
+                mediaRecorder.stop();
+                isRecording = false;
+
+                const mic = document.getElementById("micButton");
+                if (mic) {
+                    mic.style.background = "#ff5252";
+                    mic.textContent = "🎤";
+                }
+
+                console.log("🎤 Recording stopped");
+            }
+        }
+
+        // ============================
+        // Mic Button Click Handler
+        // ============================
+
+        const micButton = document.getElementById("micButton");
+
+        if (micButton) {
+            micButton.addEventListener("click", () => {
+                if (!isInitialized) {
+                    alert("Please initialize the plot first.");
+                    return;
+                }
+
+                if (isRecording) {
+                    stopRecording();
+                } else {
+                    startRecording();
+                }
+            });
+        }
     </script>
 </body>
+
 </html>
