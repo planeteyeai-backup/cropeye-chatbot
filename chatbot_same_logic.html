@@ -396,71 +396,138 @@
           }
         }
       } catch (e) {
-        console.warn("[TTS] Async backend TTS fetch failed:", e);
+        console.warn("[TTS] Backend TTS fetch failed:", e);
       }
+      // Only reach here if backend failed — use browser TTS as true fallback.
       await speakText(text);
+    }
+
+    /**
+     * Split text into sentence-level chunks to work around Chrome's ~15-second
+     * speech-synthesis cut-off bug. Each chunk is spoken sequentially.
+     */
+    function chunkTextForTTS(text, maxLen = 200) {
+      // Split on sentence boundaries first, then hard-limit by maxLen
+      const sentences = text.match(/[^.!?।]+[.!?।]*/g) || [text];
+      const chunks = [];
+      let current = "";
+      for (const s of sentences) {
+        const trimmed = s.trim();
+        if (!trimmed) continue;
+        if ((current + " " + trimmed).trim().length > maxLen) {
+          if (current) chunks.push(current.trim());
+          // If a single sentence itself is too long, split by comma/semicolon
+          if (trimmed.length > maxLen) {
+            const parts = trimmed.match(/[^,;]+[,;]*/g) || [trimmed];
+            for (const p of parts) {
+              const pt = p.trim();
+              if (!pt) continue;
+              if ((current + " " + pt).trim().length > maxLen) {
+                if (current) chunks.push(current.trim());
+                current = pt;
+              } else {
+                current = (current + " " + pt).trim();
+              }
+            }
+          } else {
+            current = trimmed;
+          }
+        } else {
+          current = (current + " " + trimmed).trim();
+        }
+      }
+      if (current) chunks.push(current.trim());
+      return chunks.filter(Boolean);
+    }
+
+    function makeUtterance(chunk, voice, lang, rate = 0.85) {
+      const u = new SpeechSynthesisUtterance(chunk);
+      if (voice) { u.voice = voice; u.lang = voice.lang; }
+      else { u.lang = lang; }
+      u.rate = rate;
+      u.pitch = 1.0;
+      u.volume = 1.0;
+      return u;
     }
 
     async function speakText(text) {
       if (!("speechSynthesis" in window) || !text) return;
       const cleaned = cleanTextForTTS(text);
       if (!cleaned) return;
-      return new Promise((resolve) => {
-        window.speechSynthesis.cancel();
-        isAudioPaused = false;
-        const utterance = new SpeechSynthesisUtterance(cleaned);
-        const voices = availableVoices.length ? availableVoices : window.speechSynthesis.getVoices();
 
-        const selectedLang = (langEl ? langEl.value : 'en').toLowerCase();
-        const isDevanagari = /[\u0900-\u097F]/.test(cleaned);
+      window.speechSynthesis.cancel();
+      isAudioPaused = false;
+      isPlayingAudio = true;
 
-        let voice = null;
-        if (selectedLang === 'mr') {
-          voice =
-            voices.find(v => v.lang === "mr-IN" || v.lang.startsWith("mr")) ||
-            voices.find(v => v.name.includes("Aarohi")) ||
-            voices.find(v => v.name.includes("Kalpana")) ||
-            voices.find(v => v.lang.includes("-IN"));
-        } else if (selectedLang === 'hi') {
-          voice =
-            voices.find(v => v.lang === "hi-IN" || v.lang.startsWith("hi")) ||
-            voices.find(v => v.name.includes("Swara")) ||
-            voices.find(v => v.name.includes("Heera")) ||
-            voices.find(v => v.lang.includes("-IN"));
-        } else if (selectedLang === 'kn') {
-          voice =
-            voices.find(v => v.lang === "kn-IN" || v.lang.startsWith("kn")) ||
-            voices.find(v => v.name.includes("Sapna")) ||
-            voices.find(v => v.lang.includes("-IN"));
-        } else if (isDevanagari) {
-          voice =
-            voices.find(v => v.lang === "mr-IN") ||
-            voices.find(v => v.lang === "hi-IN") ||
-            voices.find(v => v.lang.includes("-IN"));
-        } else {
-          voice =
-            voices.find(v => v.name.includes("Andrew")) ||
-            voices.find(v => v.name.includes("Natural") && v.lang.startsWith("en-US")) ||
-            voices.find(v => v.name.includes("David")) ||
-            voices.find(v => v.name.includes("Mark")) ||
-            voices.find(v => v.lang === "en-US") ||
-            voices.find(v => v.lang.startsWith("en"));
+      const voices = availableVoices.length ? availableVoices : window.speechSynthesis.getVoices();
+      const selectedLang = (langEl ? langEl.value : 'en').toLowerCase();
+      const isDevanagari = /[\u0900-\u097F]/.test(cleaned);
+
+      let voice = null;
+      if (selectedLang === 'mr') {
+        voice =
+          voices.find(v => v.lang === "mr-IN" || v.lang.startsWith("mr")) ||
+          voices.find(v => v.name.includes("Aarohi")) ||
+          voices.find(v => v.name.includes("Kalpana")) ||
+          voices.find(v => v.lang.includes("-IN"));
+      } else if (selectedLang === 'hi') {
+        voice =
+          voices.find(v => v.lang === "hi-IN" || v.lang.startsWith("hi")) ||
+          voices.find(v => v.name.includes("Swara")) ||
+          voices.find(v => v.name.includes("Heera")) ||
+          voices.find(v => v.lang.includes("-IN"));
+      } else if (selectedLang === 'kn') {
+        voice =
+          voices.find(v => v.lang === "kn-IN" || v.lang.startsWith("kn")) ||
+          voices.find(v => v.name.includes("Sapna")) ||
+          voices.find(v => v.lang.includes("-IN"));
+      } else if (isDevanagari) {
+        voice =
+          voices.find(v => v.lang === "mr-IN") ||
+          voices.find(v => v.lang === "hi-IN") ||
+          voices.find(v => v.lang.includes("-IN"));
+      } else {
+        voice =
+          voices.find(v => v.name.includes("Andrew")) ||
+          voices.find(v => v.name.includes("Natural") && v.lang.startsWith("en-US")) ||
+          voices.find(v => v.name.includes("David")) ||
+          voices.find(v => v.name.includes("Mark")) ||
+          voices.find(v => v.lang === "en-US") ||
+          voices.find(v => v.lang.startsWith("en"));
+      }
+
+      const fallbackLang = selectedLang === 'mr' ? 'mr-IN'
+        : selectedLang === 'hi' ? 'hi-IN'
+        : selectedLang === 'kn' ? 'kn-IN'
+        : 'en-US';
+
+      const chunks = chunkTextForTTS(cleaned);
+
+      // Keep-alive: Chrome silently pauses synthesis after ~15s.
+      // Resuming every 10s prevents the cut-off.
+      let keepAliveId = setInterval(() => {
+        if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+          window.speechSynthesis.pause();
+          window.speechSynthesis.resume();
         }
+      }, 10000);
 
-        if (voice) {
-          utterance.voice = voice;
-          utterance.lang = voice.lang;
-        } else {
-          utterance.lang = selectedLang === 'mr' ? 'mr-IN' : (selectedLang === 'hi' ? 'hi-IN' : (selectedLang === 'kn' ? 'kn-IN' : 'en-US'));
-        }
-        utterance.rate = 0.85;
-        utterance.pitch = 1.0;
-        utterance.volume = 1.0;
-        isPlayingAudio = true;
-        utterance.onend = () => { isPlayingAudio = false; isAudioPaused = false; resolve(); };
-        utterance.onerror = () => { isPlayingAudio = false; isAudioPaused = false; resolve(); };
-        setTimeout(() => window.speechSynthesis.speak(utterance), 100);
-      });
+      // Speak chunks one at a time
+      for (let i = 0; i < chunks.length; i++) {
+        if (isAudioPaused) break; // respect user pause
+        await new Promise((resolve) => {
+          const u = makeUtterance(chunks[i], voice, fallbackLang);
+          u.onend = resolve;
+          u.onerror = resolve;
+          // Tiny delay only on the very first chunk so the browser
+          // audio subsystem is ready; subsequent chunks play back-to-back.
+          setTimeout(() => window.speechSynthesis.speak(u), i === 0 ? 80 : 0);
+        });
+      }
+
+      clearInterval(keepAliveId);
+      isPlayingAudio = false;
+      isAudioPaused = false;
     }
 
     async function initializePlot() {
@@ -536,7 +603,6 @@
 
         addMessage(botText, false);
         lastBotMessage = botText;
-        await new Promise(r => setTimeout(r, 150));
         if (parsed && parsed.audio_base64) {
           playBackendAudio(parsed.audio_base64);
         } else {

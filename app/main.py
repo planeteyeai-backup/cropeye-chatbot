@@ -87,17 +87,18 @@ class ManagerChatRequest(BaseModel):
 class TTSRequest(BaseModel):
     text: str
     language: Optional[str] = "en"
-    full_text: Optional[bool] = False
+    full_text: Optional[bool] = True
 
 @app.post("/tts")
 async def generate_tts(req: TTSRequest):
     if not req.text or not req.text.strip():
         return {"audio_base64": None}
-    
+
     input_text = req.text.strip()
-    
-    # Fast Mode: Speak only the first short sentence (max 100 chars) for ultra-fast generation
-    if not req.full_text and len(input_text) > 100:
+
+    # Full speech synthesis is the default voice-pipeline contract.
+    # Only opt into the legacy fast mode when the caller explicitly sets full_text=false.
+    if req.full_text is False and len(input_text) > 100:
         sentences = re.split(r'(?<=[.!?\n])\s+', input_text)
         input_text = sentences[0]
         if len(input_text) > 100:

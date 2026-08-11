@@ -1,4 +1,5 @@
 
+from app.utils.timer import Timer
 import edge_tts
 import base64
 import re
@@ -265,28 +266,32 @@ def _text_to_speech_gtts(text: str, lang: str) -> Optional[bytes]:
 
 
 async def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
-  
-    debug("TTS started")
+    timer = Timer()
+    timer.step("TTS started")
 
     if not text or not text.strip():
-        debug("TTS skipped: empty text")
+        timer.step("TTS skipped: empty text")
         return None
 
     settings = _resolve_tts_settings(lang)
     voice = settings["voice"]
-    print(f"🔊 ACTUAL VOICE BEING USED: {voice}") 
     fallback_lang = settings["fallback_lang"]
 
+    print(f"🔊 ACTUAL VOICE BEING USED: {voice}")
+
     try:
-        debug(f"Generating neural speech (voice={voice})")
+        timer.step(f"Neural TTS generation started (voice={voice})")
+
         audio_bytes = await _text_to_speech_edge(text, voice)
+
         if audio_bytes:
-            debug("Neural TTS successful")
+            timer.step("Neural TTS successful - audio generated")
             return audio_bytes
-        debug("Neural TTS returned empty audio")
-        return None
-    except Exception as e:
-        debug(f"Neural TTS failed: {e}")
+
+        timer.step("Neural TTS returned empty audio")
         return None
 
+    except Exception as e:
+        timer.step(f"Neural TTS failed: {e}")
+        return None
 
