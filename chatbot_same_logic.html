@@ -259,6 +259,7 @@
     let recognition = null;
     let backendAudio = null;
     let lastBotMessage = "";
+    let lastAudioBase64 = "";
     let reportText = "";
     let availableVoices = [];
     let testPlotId = null;
@@ -331,6 +332,7 @@
     }
 
     function playBackendAudio(audioBase64) {
+      lastAudioBase64 = audioBase64 || "";
       try {
         releaseDictationMic();
         // Prevent overlapping TTS with backend audio
@@ -651,7 +653,7 @@
         if (data.audio_base64) {
           playBackendAudio(data.audio_base64);
         } else {
-          await speakText(botText);
+          await fetchBackendTTS(botText, (langEl ? langEl.value : 'en'));
         }
       } catch (e) {
         addMessage(`Voice API failed: ${e.message}`, false);
@@ -794,15 +796,19 @@
       isAudioPaused = true;
     });
     document.getElementById("replayBtn").addEventListener("click", () => {
-      if (lastBotMessage) {
-        isAudioPaused = false;
-        speakText(lastBotMessage);
+      isAudioPaused = false;
+      if (lastAudioBase64) {
+        playBackendAudio(lastAudioBase64);
+      } else if (lastBotMessage) {
+        const selectedLang = (langEl ? langEl.value : 'en').toLowerCase();
+        fetchBackendTTS(lastBotMessage, selectedLang);
       }
     });
     document.getElementById("clearBtn").addEventListener("click", () => {
       chatEl.innerHTML = "";
       msgEl.value = "";
       lastBotMessage = "";
+      lastAudioBase64 = "";
       window.speechSynthesis.cancel();
       if (backendAudio) backendAudio.pause();
       isPlayingAudio = false;

@@ -91,30 +91,25 @@ class TTSRequest(BaseModel):
 
 @app.post("/tts")
 async def generate_tts(req: TTSRequest):
+    t_start = time.perf_counter()
     if not req.text or not req.text.strip():
         return {"audio_base64": None}
 
     input_text = req.text.strip()
-
-    # Full speech synthesis is the default voice-pipeline contract.
-    # Only opt into the legacy fast mode when the caller explicitly sets full_text=false.
-    if req.full_text is False and len(input_text) > 100:
-        sentences = re.split(r'(?<=[.!?\n])\s+', input_text)
-        input_text = sentences[0]
-        if len(input_text) > 100:
-            input_text = input_text[:100].rsplit(' ', 1)[0] + "."
-
     speak_text = normalize_text_for_tts(input_text, req.language or "en")
     tts_lang = get_tts_lang(req.language, speak_text, req.language)
     
     try:
+        t_tts_start = time.perf_counter()
         audio_bytes = await text_to_speech(speak_text, tts_lang)
+        print(f"⏱ /tts: generation took {time.perf_counter()-t_tts_start:.2f}s, text_length={len(input_text)}")
         if audio_bytes:
             audio_base64_out = base64.b64encode(audio_bytes).decode("utf-8")
+            print(f"⏱ /tts: TOTAL endpoint time {time.perf_counter()-t_start:.2f}s")
             return {"audio_base64": audio_base64_out}
     except Exception as e:
         logger.warning(f"/tts endpoint error: {e}")
-        
+
     return {"audio_base64": None}
 
 def _is_farmer_general_message(message: str) -> bool:

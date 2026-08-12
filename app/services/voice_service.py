@@ -1,4 +1,5 @@
 
+import asyncio
 from app.utils.timer import Timer
 import edge_tts
 import base64
@@ -266,32 +267,32 @@ def _text_to_speech_gtts(text: str, lang: str) -> Optional[bytes]:
 
 
 async def text_to_speech(text: str, lang: str = "en") -> Optional[bytes]:
-    timer = Timer()
-    timer.step("TTS started")
-
+    debug("TTS started")
     if not text or not text.strip():
-        timer.step("TTS skipped: empty text")
+        debug("TTS skipped: empty text")
         return None
 
     settings = _resolve_tts_settings(lang)
     voice = settings["voice"]
     fallback_lang = settings["fallback_lang"]
 
-    print(f"🔊 ACTUAL VOICE BEING USED: {voice}")
-
+    # gTTS first: consistently ~1s, all 4 languages confirmed working.
     try:
-        timer.step(f"Neural TTS generation started (voice={voice})")
-
-        audio_bytes = await _text_to_speech_edge(text, voice)
-
+        loop = asyncio.get_event_loop()
+        audio_bytes = await loop.run_in_executor(None, _text_to_speech_gtts, text, fallback_lang)
         if audio_bytes:
-            timer.step("Neural TTS successful - audio generated")
+            debug("gTTS successful")
             return audio_bytes
-
-        timer.step("Neural TTS returned empty audio")
-        return None
-
     except Exception as e:
-        timer.step(f"Neural TTS failed: {e}")
-        return None
+        debug(f"gTTS failed: {e} — trying edge_tts")
 
+    # edge_tts as fallback (better voice quality when network cooperates)
+    try:
+        audio_bytes = await asyncio.wait_for(_text_to_speech_edge(text, voice), timeout=6.0)
+        if audio_bytes:
+            debug("edge_tts fallback successful")
+            return audio_bytes
+    except Exception as e:
+        debug(f"edge_tts also failed: {e}")
+
+    return None 
